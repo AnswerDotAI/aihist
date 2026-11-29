@@ -23,6 +23,9 @@ Repository = "https://github.com/AnswerDotAI/aihist"
 Issues = "https://github.com/AnswerDotAI/aihist/issues"
 
 Documentation = "https://AnswerDotAI.github.io/aihist/"
+
+[project.entry-points.nbdev]
+aihist = "aihist._modidx:d"
 [tool.fastship]
 branch = "main"
 
