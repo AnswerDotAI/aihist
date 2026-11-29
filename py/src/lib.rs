@@ -153,8 +153,7 @@ fn result_json(r: output::ToolResult) -> String { ser(serde_json::json!({"output
 #[pyo3(signature = (text, parts, full=false, md=false))]
 fn merge(text: String, parts: &str, full: bool, md: bool) -> PyResult<String> { Ok(result_json(output::merge(text, de(parts)?, full, md))) }
 
-/// The result of a tool call from its notebook `outputs`, as `{output, text, full, md}`. `code` is true when the tool ran
-/// code, so a lone `str` repr reads as the string.
+/// The result of a tool call from its notebook `outputs`, as `{output, text, full, md}`. `code` is true when the tool ran code, so a lone `str` repr reads as the string.
 #[pyfunction]
 #[pyo3(signature = (outputs, caps_, code=false))]
 fn tool_result(outputs: &str, caps_: &str, code: bool) -> PyResult<String> {

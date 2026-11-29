@@ -1,6 +1,4 @@
-//! The stored reply format: a prompt's reply as Markdown, with each tool call in a fenced `json {.tool}` block
-//! holding its `id`, `name`, `args` and `result`, and usage in a `json {.usage}` block.
-//! `parse` reads a stored reply into blocks, `items` turns blocks into Responses input items for the model, and `write` writes a turn as a stored reply.
+//! The stored reply format: a prompt's reply as Markdown, with each tool call in a fenced `json {.tool}` block holding its `id`, `name`, `args` and `result`, and usage in a `json {.usage}` block. `parse` reads a stored reply into blocks, `items` turns blocks into Responses input items for the model, and `write` writes a turn as a stored reply.
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -28,8 +26,7 @@ pub struct Tool {
 #[serde(rename_all = "lowercase")]
 pub enum Block { Text(String), Tool(Tool) }
 
-/// Top-level fenced blocks in `s` as `(info, body, start, end)`, where `start..end` spans the whole block.
-/// A fence closes only at a line of at least as many backticks, so shorter fences nest inside the body.
+/// Top-level fenced blocks in `s` as `(info, body, start, end)`, where `start..end` spans the whole block. A fence closes only at a line of at least as many backticks, so shorter fences nest inside the body.
 pub fn fenced_blocks(s: &str) -> Vec<(&str, &str, usize, usize)> {
     let (mut res, mut open, mut pos) = (vec![], None, 0);
     for line in s.split_inclusive('\n') {
@@ -68,8 +65,7 @@ fn strip_think(mut s: String) -> String {
     s
 }
 
-/// `s` split at its tool blocks: the text before each block, with the block's JSON, then the text after the last block,
-/// with `None`. A tool block that isn't valid JSON stays in the text.
+/// `s` split at its tool blocks: the text before each block, with the block's JSON, then the text after the last block, with `None`. A tool block that isn't valid JSON stays in the text.
 pub fn segments(s: &str) -> Vec<(&str, Option<Value>)> {
     let (mut res, mut pos) = (vec![], 0);
     for (info, body, start, end) in fenced_blocks(s) {
@@ -105,8 +101,7 @@ fn tool(d: &Value) -> Option<Tool> {
 /// `t` as a `Text` block, unless it's only whitespace
 fn push_text(res: &mut Vec<Block>, t: &str) { if !t.trim().is_empty() { res.push(Block::Text(t.trim().into())) } }
 
-/// The prose and tool calls of stored reply `reply`. Usage and thinking are dropped, and so are
-/// tool blocks without an `id`. A tool block that isn't valid JSON stays in the prose.
+/// The prose and tool calls of stored reply `reply`. Usage and thinking are dropped, and so are tool blocks without an `id`. A tool block that isn't valid JSON stays in the prose.
 pub fn parse(reply: &str) -> Vec<Block> {
     let s = strip_think(strip_blocks(reply, &[USAGE_INFO]));
     let mut res = vec![];
@@ -124,8 +119,7 @@ fn assistant(text: &str) -> Value { json!({"type": "message", "role": "assistant
 #[derive(Serialize)]
 pub struct HistoryMsg { pub role: &'static str, pub content: Vec<Part> }
 
-/// Prose and calls in one assistant message, then their results. A reply that is empty or ends with results gets a
-/// final "." message. Stored server evidence restores ordinary matched calls and results.
+/// Prose and calls in one assistant message, then their results. A reply that is empty or ends with results gets a final "." message. Stored server evidence restores ordinary matched calls and results.
 pub fn messages(blocks: &[Block]) -> Vec<HistoryMsg> {
     let (mut res, mut asst, mut outs) = (vec![], vec![], vec![]);
     for b in blocks {
@@ -175,8 +169,7 @@ const MX: usize = 5000;
 
 fn limit_text(text: &str) -> String { crate::output::keep_ends(text.into(), 0, crate::output::TEXT_MAX) }
 
-/// One part of a turn, in the order the model produced it, tagged as aidialog's `msg2dict` tags parts.
-/// Other part types, such as thinking, aren't stored.
+/// One part of a turn, in the order the model produced it, tagged as aidialog's `msg2dict` tags parts. Other part types, such as thinking, aren't stored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Part { Text { text: Option<String> }, Refusal { text: Option<String> }, ToolUse(Call), ToolResult(Call), #[serde(other)] Other }
@@ -229,8 +222,7 @@ impl std::ops::AddAssign for Usage {
 }
 
 impl Usage {
-    /// The `json {.usage}` block that ends a stored reply: the fields that aren't zero or empty, and no block at all
-    /// without tokens
+    /// The `json {.usage}` block that ends a stored reply: the fields that aren't zero or empty, and no block at all without tokens
     pub fn block(&self) -> String {
         if self.total_tokens == 0 { return String::new(); }
         let Value::Object(d) = json!(self) else { unreachable!() };
@@ -239,8 +231,7 @@ impl Usage {
     }
 }
 
-/// A turn's reply as it streams in. Each method returns the text to show on the stream, and `finish` gives the reply
-/// to store.
+/// A turn's reply as it streams in. Each method returns the text to show on the stream, and `finish` gives the reply to store.
 #[derive(Debug, Default)]
 pub struct Reply { pub parts: Vec<Part>, pub usage: Usage, last_thinking: Option<bool> }
 
@@ -278,8 +269,7 @@ impl Reply {
         if block.is_empty() { block } else { format!("\n\n{block}\n") }
     }
 
-    /// The reply to store, with its usage block when `usage`. When `note` explains why the turn ended early, the reply
-    /// so far and the note, without usage.
+    /// The reply to store, with its usage block when `usage`. When `note` explains why the turn ended early, the reply so far and the note, without usage.
     pub fn finish(&self, note: Option<&str>, usage: bool) -> String {
         let Some(note) = note else { return write(&self.parts, usage.then_some(&self.usage)); };
         let partial = write(&self.parts, None);
@@ -287,8 +277,7 @@ impl Reply {
     }
 }
 
-/// A turn as a stored reply, then `usage`'s block. Each result is written with its call's arguments, and a server
-/// call, which holds its own result, where it happened. A client call without a result is left out.
+/// A turn as a stored reply, then `usage`'s block. Each result is written with its call's arguments, and a server call, which holds its own result, where it happened. A client call without a result is left out.
 pub fn write(parts: &[Part], usage: Option<&Usage>) -> String {
     let (mut open, mut out): (Vec<&Call>, Vec<String>) = (vec![], vec![]);
     for p in parts {
@@ -328,8 +317,7 @@ fn tool_block(c: &Call, args: &Map<String, Value>, text: &str) -> String {
     fenced(&serde_json::to_string_pretty(&d).expect("JSON serializes"), TOOL_INFO)
 }
 
-/// The row a client call shows while it runs: a list item with the call and its arguments, each cut to 40 characters,
-/// between hourglasses
+/// The row a client call shows while it runs: a list item with the call and its arguments, each cut to 40 characters, between hourglasses
 fn pending(c: &Call) -> String {
     let params: Vec<String> = c.arguments.iter().map(|(k, v)| format!("{k}={}", short(v))).collect();
     let txt = format!("{}({})", c.name, params.join(", "));
@@ -338,17 +326,13 @@ fn pending(c: &Call) -> String {
     format!("- ⏳ {ticks}{pad}{txt}{pad}{ticks} ⏳")
 }
 
-/// An argument as a pending row shows it: a string's text or the JSON of anything else, cut to 40 characters, as a
-/// JSON string
+/// An argument as a pending row shows it: a string's text or the JSON of anything else, cut to 40 characters, as a JSON string
 fn short(v: &Value) -> String {
     let s = match v { Value::String(s) => s.clone(), v => v.to_string() }.replace('`', "\\`");
     Value::String(trunc_str(&s, 40, 0, false)).to_string()
 }
 
-/// `s` cut as aidialog's `trunc_str` cuts it. Trailing whitespace and any `𝍁` markers around `s` go, and with `tag`
-/// a marked string is never cut. A string over `mx` characters keeps characters `skip` to `mx - skip`, a final word
-/// over 150 characters keeps 5, and ellipses mark the cut: after it, and before it too when `skip` is set. With `tag`,
-/// the result goes inside a `<TRUNCATED>` tag.
+/// `s` cut as aidialog's `trunc_str` cuts it. Trailing whitespace and any `𝍁` markers around `s` go, and with `tag` a marked string is never cut. A string over `mx` characters keeps characters `skip` to `mx - skip`, a final word over 150 characters keeps 5, and ellipses mark the cut: after it, and before it too when `skip` is set. With `tag`, the result goes inside a `<TRUNCATED>` tag.
 fn trunc_str(s: &str, mx: usize, skip: usize, tag: bool) -> String {
     let mut cs: Vec<char> = s.trim_end().chars().collect();
     if cs.len() > 2 && cs[0] == '𝍁' && cs[cs.len() - 1] == '𝍁' { cs = cs[1..cs.len() - 1].to_vec(); if tag { return cs.into_iter().collect(); } }

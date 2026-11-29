@@ -1,5 +1,4 @@
-//! One notebook cell as a dialog message, and as a model reads it. A cell is a note, code, a raw cell or a prompt, as
-//! aidialog's notebook format defines them.
+//! One notebook cell as a dialog message, and as a model reads it. A cell is a note, code, a raw cell or a prompt, as aidialog's notebook format defines them.
 
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -24,8 +23,7 @@ pub fn media_refs(cell: &Value) -> Vec<String> {
     MEDIA_REF.captures_iter(&content(cell)).map(|c| c[1].to_owned()).filter(|s| !s.starts_with("attachment:")).collect()
 }
 
-/// A cell's attachments: its own, or for a code cell, the notebook's `metadata.attachments` entry for its id. nbformat
-/// allows attachments only on markdown and raw cells, so aidialog's notebook format keeps a code cell's there.
+/// A cell's attachments: its own, or for a code cell, the notebook's `metadata.attachments` entry for its id. nbformat allows attachments only on markdown and raw cells, so aidialog's notebook format keeps a code cell's there.
 pub fn stored_atts<'a>(nb: &'a Value, cell: &'a Value) -> Option<&'a Map<String, Value>> {
     if let Some(m) = cell["attachments"].as_object() { return Some(m); }
     nb["metadata"]["attachments"][cell["id"].as_str()?].as_object()
@@ -66,8 +64,7 @@ pub struct Msg {
     pub out: String,
 }
 
-/// `cell` as a dialog message. A prompt is a code cell with `solveit_ai` metadata, a `%%prompt` first line and its
-/// reply in a Markdown output.
+/// `cell` as a dialog message. A prompt is a code cell with `solveit_ai` metadata, a `%%prompt` first line and its reply in a Markdown output.
 pub fn msg(cell: &Value) -> Msg {
     let src = content(cell);
     let outs = cell["outputs"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -80,8 +77,7 @@ pub fn msg(cell: &Value) -> Msg {
     Msg { typ: "prompt", content: src, out }
 }
 
-/// A reply as the model's history holds it, as aidialog's `ai_fmt` gives it: trimmed, without the interruption
-/// line, and marked pending when empty
+/// A reply as the model's history holds it, as aidialog's `ai_fmt` gives it: trimmed, without the interruption line, and marked pending when empty
 pub fn ai_fmt(s: &str) -> String {
     let s = s.trim();
     let s = s.strip_suffix(reply::INTERRUPTED).and_then(|t| t.strip_suffix('\n')).unwrap_or(s).trim();
@@ -94,8 +90,7 @@ pub fn envelope(task: &str, sid: &str) -> String {
     format!("<instructions>Respond to the request in the `prompt` below.</instructions>\n<prompt{attrs}>{task}</prompt>")
 }
 
-/// `m` as the XML a model reads: a prompt in its envelope, or a `<markdown>`, `<code>` or `<raw>` element with the
-/// cell's id, its nbdev metadata directives, and any output
+/// `m` as the XML a model reads: a prompt in its envelope, or a `<markdown>`, `<code>` or `<raw>` element with the cell's id, its nbdev metadata directives, and any output
 pub fn xml(cell: &Value, m: &Msg) -> String {
     let id = cell["id"].as_str().unwrap_or_default();
     if m.typ == "prompt" { return envelope(&m.content, id); }

@@ -1,5 +1,4 @@
-//! Approximate token counts for cells: a character-class estimate calibrated against o200k,
-//! plus fixed charges for images and PDF pages. Counts are derived on demand, never stored.
+//! Approximate token counts for cells: a character-class estimate calibrated against o200k, plus fixed charges for images and PDF pages. Counts are derived on demand, never stored.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use regex::bytes::Regex;
@@ -16,10 +15,7 @@ pub const IMG_TOKENS: u64 = 1200;
 pub const PDF_PAGE_TOKENS: u64 = 2663;
 pub use crate::output::{TEXT_MIMES, first_mime};
 
-/// Approximate tokens in `text`, within about 20% of o200k for most notebook cells. A run of
-/// ASCII alphanumerics counts one token up to 12 chars; longer runs count `len/1.7` with a
-/// digit in them (hex, base64, hashes) and `len/5` without; digit-only runs count `len/3`.
-/// Any other non-space character counts one, a run of the same character once.
+/// Approximate tokens in `text`, within about 20% of o200k for most notebook cells. A run of ASCII alphanumerics counts one token up to 12 chars; longer runs count `len/1.7` with a digit in them (hex, base64, hashes) and `len/5` without; digit-only runs count `len/3`. Any other non-space character counts one, a run of the same character once.
 pub fn count(text: &str) -> u64 {
     let mut n = 0.0f64;
     let mut it = text.chars().peekable();
@@ -44,8 +40,7 @@ static PDF_COUNT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)/Type\s*/Pages[^>]*?/Count\s+(\d+)|/Count\s+(\d+)[^>]*?/Type\s*/Pages").expect("a valid regex"));
 static OBJ_STM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)/Type\s*/ObjStm.*?stream\r?\n").expect("a valid regex"));
 
-/// Page count of PDF `b`: the largest `/Count` on a `/Pages` node, in the clear or inside an
-/// inflated object stream.
+/// Page count of PDF `b`: the largest `/Count` on a `/Pages` node, in the clear or inside an inflated object stream.
 pub fn pdf_pages(b: &[u8]) -> u64 {
     let inflated: Vec<Vec<u8>> = OBJ_STM.find_iter(b).map(|m| {
         let mut out = vec![];
@@ -56,8 +51,7 @@ pub fn pdf_pages(b: &[u8]) -> u64 {
         .filter_map(|c| c.get(1).or(c.get(2)).and_then(|m| std::str::from_utf8(m.as_bytes()).ok()?.parse::<u64>().ok())).max().unwrap_or(0)
 }
 
-/// Tokens for a mime bundle, an output's `data` or one attachment: its preferred text as text,
-/// `IMG_TOKENS` per raster image, `PDF_PAGE_TOKENS` per page of a PDF.
+/// Tokens for a mime bundle, an output's `data` or one attachment: its preferred text as text, `IMG_TOKENS` per raster image, `PDF_PAGE_TOKENS` per page of a PDF.
 pub fn bundle(data: &Map<String, Value>) -> u64 {
     let text = first_mime(data, &TEXT_MIMES).map_or(0, |(_, v)| count(&text_str(v)));
     let media: u64 = data.iter().map(|(mime, v)| match mime.as_str() {
@@ -67,8 +61,7 @@ pub fn bundle(data: &Map<String, Value>) -> u64 {
     text + media
 }
 
-/// Tokens for a code cell's outputs: stream text, ANSI-stripped tracebacks, and each rich
-/// output's bundle.
+/// Tokens for a code cell's outputs: stream text, ANSI-stripped tracebacks, and each rich output's bundle.
 pub fn outputs(outs: &[Value]) -> u64 {
     outs.iter().map(|o| match o["output_type"].as_str() {
         Some("stream") => count(&text_str(&o["text"])),
@@ -77,8 +70,7 @@ pub fn outputs(outs: &[Value]) -> u64 {
     }).sum()
 }
 
-/// `tokens` for `cell`: `source` always, `outputs` when the cell has them, and `attachments` when `atts`, the cell's
-/// attachments as `cells::stored_atts` finds them, has any
+/// `tokens` for `cell`: `source` always, `outputs` when the cell has them, and `attachments` when `atts`, the cell's attachments as `cells::stored_atts` finds them, has any
 pub fn cell(cell: &Value, atts: Option<&Map<String, Value>>) -> Value {
     let mut t = json!({"source": count(&text_str(&cell["source"]))});
     if let Some(outs) = cell["outputs"].as_array() { t["outputs"] = outputs(outs).into(); }

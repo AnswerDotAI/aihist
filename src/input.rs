@@ -1,6 +1,4 @@
-//! A prompt's model input as Responses input items: the examples, CRAFTs and `$` values that the host supplies, the
-//! dialog's path, the cells above the prompt, any warnings, then the prompt. Cells that aren't pinned are dropped,
-//! oldest first, to fit 80% of the model's input window.
+//! A prompt's model input as Responses input items: the examples, CRAFTs and `$` values that the host supplies, the dialog's path, the cells above the prompt, any warnings, then the prompt. Cells that aren't pinned are dropped, oldest first, to fit 80% of the model's input window.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -57,8 +55,7 @@ pub struct Craft {
 /// `n` tokens with the allowance for other tokenizers
 fn scaled(n: u64) -> u64 { (n as f64 * ALLOWANCE) as u64 }
 
-/// One message of model input: its content parts and, for a prompt, its stored reply. `cache` ends a stable prefix
-/// after the reply, which a provider can cache.
+/// One message of model input: its content parts and, for a prompt, its stored reply. `cache` ends a stable prefix after the reply, which a provider can cache.
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Turn { pub parts: Vec<Value>, pub reply: Option<String>, pub cache: bool }
@@ -153,8 +150,7 @@ pub fn vars(records: &Map<String, Value>, caps: &Caps) -> (Vec<Value>, Vec<Strin
 /// The reply that acknowledges the `$` values
 pub const VARS_REPLY: &str = "Understood, I will use these variable values.";
 
-/// `hist` within `budget` tokens: every pinned message and the newest suffix starting at a chunk boundary.
-/// Also returns how many were dropped.
+/// `hist` within `budget` tokens: every pinned message and the newest suffix starting at a chunk boundary. Also returns how many were dropped.
 fn fit(hist: Vec<Candidate>, budget: u64) -> (Vec<usize>, usize) {
     let mut used: u64 = hist.iter().filter(|e| e.pinned).map(|e| e.tokens).sum();
     let mut start = hist.len();
@@ -222,8 +218,7 @@ fn model_call_ids(items: &mut [Value]) {
     }
 }
 
-/// The model input for prompt `p`: any developer instructions, the examples, the CRAFTs, the `$` values, the dialog's path, the cells above the
-/// prompt that fit, any warnings, then the prompt
+/// The model input for prompt `p`: any developer instructions, the examples, the CRAFTs, the `$` values, the dialog's path, the cells above the prompt that fit, any warnings, then the prompt
 pub async fn build(p: &Prompt, ctx: &media::Context<'_>) -> Result<Vec<Value>, String> {
     let all = p.nb["cells"].as_array().ok_or("the notebook has no cells")?;
     let at = all.iter().position(|c| c["id"] == p.prompt.as_str()).ok_or_else(|| format!("no prompt cell {}", p.prompt))?;

@@ -9,8 +9,7 @@ use crate::Caps;
 /// The HTTP client, notebook filename and optional gateway root used to read linked media.
 pub struct Context<'a> { pub http: &'a reqwest::Client, pub root: Option<&'a Path>, pub path: &'a Path }
 
-/// Read a base64 data URL, HTTP(S) URL or notebook-relative file. A gateway root enables its `/static/` namespace
-/// and checked filesystem access; without one, ordinary absolute paths retain their meaning.
+/// Read a base64 data URL, HTTP(S) URL or notebook-relative file. A gateway root enables its `/static/` namespace and checked filesystem access; without one, ordinary absolute paths retain their meaning.
 pub async fn load(reference: &str, ctx: &Context<'_>) -> Result<Vec<u8>, String> {
     if reference.starts_with("data:") {
         let (header, data) = reference.split_once(',').ok_or("invalid data URL")?;
@@ -131,8 +130,7 @@ pub fn unavailable(typ: &str, id: &str, reason: &str, mime: Option<&str>) -> Str
 /// A short id for output image `data`: the first 8 characters of its base32 MD5
 pub fn img_id(data: &[u8]) -> String { use md5::{Digest, Md5}; data_encoding::BASE32.encode(&Md5::digest(data))[..8].into() }
 
-/// Model-input parts for an output image given as notebook base64. The image's id is its `img_id`, or "unknown" when the
-/// base64 doesn't decode.
+/// Model-input parts for an output image given as notebook base64. The image's id is its `img_id`, or "unknown" when the base64 doesn't decode.
 pub fn output_item(mime: &str, b64: &str, caps: &Caps) -> Vec<Value> {
     let data = decode(b64);
     let id = data.as_deref().map_or_else(|_| "unknown".into(), img_id);
@@ -171,8 +169,7 @@ pub fn decode(s: &str) -> Result<Vec<u8>, String> {
     base64::engine::general_purpose::STANDARD.decode(s).map_err(|e| e.to_string())
 }
 
-/// Model-input parts for one media item: the item's tag, then its data.
-/// Missing, unrecognised or unsupported data gives one `<media-unavailable>` tag instead. `mime` overrides detection.
+/// Model-input parts for one media item: the item's tag, then its data. Missing, unrecognised or unsupported data gives one `<media-unavailable>` tag instead. `mime` overrides detection.
 pub fn item(typ: &str, id: &str, data: Result<Vec<u8>, String>, mime: Option<&str>, caps: &Caps) -> Vec<Value> {
     let mut known = mime;
     let res = data.and_then(|data| {

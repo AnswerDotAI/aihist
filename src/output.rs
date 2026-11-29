@@ -38,8 +38,7 @@ pub fn strip_ansi(s: &str) -> String {
 
 const TB_MAXLEN: usize = 180;
 
-/// One traceback line, capped at `TB_MAXLEN`. `None` drops it, because an over-long line of `~` and `^` markers means
-/// nothing once cut. `File ` and `Cell ` locations are never cut.
+/// One traceback line, capped at `TB_MAXLEN`. `None` drops it, because an over-long line of `~` and `^` markers means nothing once cut. `File ` and `Cell ` locations are never cut.
 fn tb_line(l: &str) -> Option<String> {
     if l.chars().count() <= TB_MAXLEN { return Some(l.to_string()); }
     if !l.trim().is_empty() && l.chars().all(|c| "~^ ".contains(c)) { return None; }
@@ -47,8 +46,7 @@ fn tb_line(l: &str) -> Option<String> {
     Some(l.chars().take(TB_MAXLEN).collect::<String>() + "…")
 }
 
-/// Traceback chunks, ANSI-stripped and joined. With `cap`, over-long lines are capped in all but the final chunk, which is
-/// the exception message and survives whole, as fastcore's `render_text` caps them.
+/// Traceback chunks, ANSI-stripped and joined. With `cap`, over-long lines are capped in all but the final chunk, which is the exception message and survives whole, as fastcore's `render_text` caps them.
 fn traceback(tb: &[Value], cap: bool) -> String {
     let chunks: Vec<String> = tb.iter().map(|c| strip_ansi(&text_str(c))).collect();
     if !cap { return chunks.join("\n"); }
@@ -59,8 +57,7 @@ fn traceback(tb: &[Value], cap: bool) -> String {
 /// Text kept in one rendered reply. Longer text keeps its end, where results and exception messages are.
 pub const TEXT_MAX: usize = 1 << 20;
 
-/// `text` without its middle when it's longer than `head + tail` bytes: the first `head` and the last `tail` bytes, cut at
-/// character boundaries, around a line giving the number of bytes removed.
+/// `text` without its middle when it's longer than `head + tail` bytes: the first `head` and the last `tail` bytes, cut at character boundaries, around a line giving the number of bytes removed.
 pub fn keep_ends(text: String, head: usize, tail: usize) -> String {
     if text.len() <= head + tail { return text; }
     let (a, b) = (text.floor_char_boundary(head), text.ceil_char_boundary(text.len() - tail));
@@ -83,11 +80,7 @@ pub struct Rendered {
 /// A cell's stored outputs for `render`: each output's type and fields
 pub fn stored(outs: &[Value]) -> impl Iterator<Item = (&str, &Value)> { outs.iter().map(|o| (o["output_type"].as_str().unwrap_or_default(), o)) }
 
-/// The text and images in `outs`, each output's type and fields. Each stream shows as a terminal shows it. With `cap`,
-/// over-long traceback lines are cut, for a person's terminal. With `code`, the outputs come from running code, and an
-/// `execute_result` whose only data is the repr of a Python `str` shows the string itself. A kernel's `call` result
-/// already holds a string's text. One output of plain text or Markdown is the text alone; several outputs, or one of
-/// another type, are each tagged with their kind and MIME type.
+/// The text and images in `outs`, each output's type and fields. Each stream shows as a terminal shows it. With `cap`, over-long traceback lines are cut, for a person's terminal. With `code`, the outputs come from running code, and an `execute_result` whose only data is the repr of a Python `str` shows the string itself. A kernel's `call` result already holds a string's text. One output of plain text or Markdown is the text alone; several outputs, or one of another type, are each tagged with their kind and MIME type.
 pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, cap: bool, code: bool) -> Rendered {
     let mut texts: Vec<(String, Option<&'static str>, String)> = vec![];
     let (mut images, mut full) = (vec![], false);
@@ -161,8 +154,7 @@ fn clean_cli(s: &str) -> String {
     }).collect::<Vec<_>>().join("\n")
 }
 
-/// The MIME type a `ToolResponse` displays as: its content as a list of Responses content parts, which a tool result
-/// passes to the model unchanged
+/// The MIME type a `ToolResponse` displays as: its content as a list of Responses content parts, which a tool result passes to the model unchanged
 #[cfg(feature = "full")] pub const TOOL_RESPONSE_MIME: &str = "application/vnd.aidialog.tool-response+json";
 
 /// A tool call's result
@@ -178,13 +170,11 @@ pub struct ToolResult {
     pub md: bool,
 }
 
-/// Model-input parts for `images`, each a MIME type and its base64 data: an image's `<media>` tag and the image, or a
-/// `<media-unavailable>` note when a model with `caps` can't read it
+/// Model-input parts for `images`, each a MIME type and its base64 data: an image's `<media>` tag and the image, or a `<media-unavailable>` note when a model with `caps` can't read it
 #[cfg(feature = "full")]
 pub fn image_parts(images: &[(&str, String)], caps: &Caps) -> Vec<Value> { images.iter().flat_map(|(mime, b64)| media::output_item(mime, b64, caps)).collect() }
 
-/// A tool result from rendered output `text` and its `image_parts`. When `parts` holds no media, the result is the
-/// text, then each note. Otherwise it's the parts, then the text. `full` and `md` are `Rendered`'s flags.
+/// A tool result from rendered output `text` and its `image_parts`. When `parts` holds no media, the result is the text, then each note. Otherwise it's the parts, then the text. `full` and `md` are `Rendered`'s flags.
 #[cfg(feature = "full")]
 pub fn merge(text: String, mut parts: Vec<Value>, full: bool, md: bool) -> ToolResult {
     if !parts.iter().any(|p| p["type"] != "input_text") {
@@ -197,10 +187,7 @@ pub fn merge(text: String, mut parts: Vec<Value>, full: bool, md: bool) -> ToolR
     ToolResult { output: parts.into(), text, full, md: false }
 }
 
-/// The result of a tool call from its outputs, each output's type and fields. An output whose data has
-/// `TOOL_RESPONSE_MIME` gives its Responses content parts unchanged and in order. The other outputs give the images a
-/// model with `caps` can read, shrunk to fit, then the text. `code` is `render`'s flag: true when the tool ran code,
-/// false for a kernel's `call`.
+/// The result of a tool call from its outputs, each output's type and fields. An output whose data has `TOOL_RESPONSE_MIME` gives its Responses content parts unchanged and in order. The other outputs give the images a model with `caps` can read, shrunk to fit, then the text. `code` is `render`'s flag: true when the tool ran code, false for a kernel's `call`.
 #[cfg(feature = "full")]
 pub fn tool_result<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, caps: &Caps, code: bool) -> ToolResult {
     let (given, rest): (Vec<_>, Vec<_>) = outs.partition(|(_, o)| o["data"][TOOL_RESPONSE_MIME].is_array());
