@@ -85,3 +85,43 @@ fn markdown_text_and_python_exports() {
     let full = msgs2py(cells, true);
     assert!(full.contains("# --- Cell: p1 (prompt) ---") && full.contains("#> ok") && full.contains("# --- Assistant Response ---"));
 }
+
+#[cfg(feature = "full")]
+#[test]
+fn resize_scales_png_jpeg_and_webp_and_keeps_small_images() {
+    let px_rgba: Vec<u8> = (0..16 * 12).flat_map(|i| [(i % 256) as u8, 80, 160, 200]).collect();
+    let px_rgb: Vec<u8> = (0..16 * 12).flat_map(|i| [(i % 256) as u8, 80, 160]).collect();
+    let px_luma: Vec<u8> = (0..16 * 12).map(|i| (i % 256) as u8).collect();
+    let mut png_bytes = Vec::new();
+    let mut pe = png::Encoder::new(&mut png_bytes, 16, 12);
+    pe.set_color(png::ColorType::Rgba);
+    pe.set_depth(png::BitDepth::Eight);
+    pe.write_header().unwrap().write_image_data(&px_rgba).unwrap();
+    let mut png_gray = Vec::new();
+    let mut pg = png::Encoder::new(&mut png_gray, 16, 12);
+    pg.set_color(png::ColorType::Grayscale);
+    pg.set_depth(png::BitDepth::Eight);
+    pg.write_header().unwrap().write_image_data(&px_luma).unwrap();
+    let mut jpg_bytes = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpg_bytes, 85).encode(&px_rgb, 16, 12, jpeg_encoder::ColorType::Rgb).unwrap();
+    let mut webp_bytes = Vec::new();
+    image_webp::WebPEncoder::new(&mut webp_bytes).encode(&px_rgba, 16, 12, image_webp::ColorType::Rgba8).unwrap();
+
+    for (raw, mime) in [(&png_bytes, "image/png"), (&png_gray, "image/png"), (&jpg_bytes, "image/jpeg"), (&webp_bytes, "image/webp")] {
+        assert_eq!(aihist::media::resize(raw.clone(), mime, 16 * 12).unwrap(), *raw);
+        let out = aihist::media::resize(raw.clone(), mime, 48).unwrap();
+        assert_eq!(aihist::media::detect_mime(&out), Some(mime));
+        let (w, h) = match mime {
+            "image/png" => { let r = png::Decoder::new(std::io::Cursor::new(&out)).read_info().unwrap(); (r.info().width, r.info().height) }
+            "image/jpeg" => {
+                let mut d = zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(out.as_slice()));
+                d.decode_headers().unwrap();
+                let (w, h) = d.dimensions().unwrap();
+                (w as u32, h as u32)
+            }
+            _ => image_webp::WebPDecoder::new(std::io::Cursor::new(&out)).unwrap().dimensions(),
+        };
+        assert_eq!((w, h), (8, 6));
+    }
+    assert!(aihist::media::resize(b"not an image".to_vec(), "image/png", 48).is_err());
+}

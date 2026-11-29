@@ -25,32 +25,44 @@ full = [
     "dep:base64",
     "dep:data-encoding",
     "dep:flate2",
-    "dep:image",
+    "dep:image-webp",
+    "dep:jpeg-encoder",
     "dep:md-5",
     "dep:mime_guess",
     "dep:percent-encoding",
+    "dep:png",
     "dep:regex",
     "dep:reqwest",
     "dep:rgapi",
     "dep:serde",
+    "dep:zune-jpeg",
 ]
 
 [dependencies]
 base64 = { version = "0.22", optional = true }
 data-encoding = { version = "2", optional = true }
 flate2 = { version = "1", optional = true }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"], optional = true }
+image-webp = { version = "0.2", optional = true }
+jpeg-encoder = { version = "0.7", optional = true }
 md-5 = { version = "0.10", optional = true }
 mime_guess = { version = "2", optional = true }
 percent-encoding = { version = "2", optional = true }
+png = { version = "0.18", optional = true }
 regex = { version = "1", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"], optional = true }
 rgapi = { version = "0.2.0", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
+zune-jpeg = { version = "0.5", optional = true }
 
-[profile.test]
-inherits = "release"
+[profile.dev]
+incremental = false
+
+[profile.dev.package.aihist]
+incremental = true
+
+[profile.dev.package.aihist-py]
+incremental = true
 
 [profile.release]
 lto = false

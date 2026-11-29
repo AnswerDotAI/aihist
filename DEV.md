@@ -7,7 +7,7 @@ cargo develop && cargo test && pytest -q
 ship-rs-build
 ```
 
-`cargo develop` builds the Python extension with the `test` profile and puts it in `python/aihist/`, where the editable install finds it.
+`cargo develop` builds the Python extension with the `dev` profile and puts it in `python/aihist/`, where the editable install finds it.
 
 ## Layout
 
@@ -34,7 +34,7 @@ The canonical version lives in `[workspace.package]` in `Cargo.toml`, which both
 
 ## Build profiles
 
-uv builds and `maturin develop --release` use the incremental `release` profile for fast local iteration. `cargo test` and `cargo develop` build the `test` profile, which inherits `release`. CI builds distributed wheels with `dist`, which enables full LTO and one codegen unit, disables incremental compilation, and strips the result.
+Local `cargo develop` and `cargo test` runs use the `dev` profile (`[tool.fastws] dev-profile = "dev"` in `pyproject.toml`), with incremental compilation enabled for `aihist` and `aihist-py` and disabled for dependencies so `sccache` caches patched siblings. CI builds distributed wheels with `dist`, which enables thin LTO, disables incremental compilation, and strips the result.
 
 ## Release
 

@@ -36,7 +36,6 @@ _lg_token_tag = "<details class='token-usage-details'(?: markdown='1')?>"
 _lg_tools = re.compile(fr"^{_lg_tool_tag}\n*(?:<summary>.*?</summary>\n*)?\n*```json\n+(?P<json>.*?)\n+```\n+</details>", flags=re.DOTALL|re.MULTILINE)
 _lg_token = re.compile(fr"^{_lg_token_tag}\n*<summary>(?P<summ>.*?)</summary>\n*\n*`(?P<det>.*?)`\n*\n*</details>\n?", flags=re.DOTALL|re.MULTILINE)
 
-
 def _part(p):
     "Part `p` for the reply writer, preserving tool text's `md` and `full` flags"
     if isinstance(p, Thinking): return dict(type=p.type)
@@ -45,12 +44,10 @@ def _part(p):
     return dict(type=p.type, id=p.id, name=p.name or '', arguments=p.arguments or {}, server=p.server,
         text=tool_text(text) if text is not None else None, md=p.md or isinstance(text, MdStr), full=p.full or isinstance(text, FullResponse))
 
-
 """## Streaming and writing replies
 
 `Reply` accumulates streamed items as a turn runs and returns the text to display after each chunk. Call `finish` when a turn stops early. Use `write_reply` to serialize completed assistant and tool messages, and `fmt2hist` to parse a saved reply back into chat messages.
 """
-
 
 class Reply:
     "Accumulate streamed turn items (`Thinking`, `Text`, `ToolUse`, `ToolResult`) into Solveit's saved reply format."
@@ -67,24 +64,15 @@ class Reply:
         if isinstance(o, ToolResult): return self.r.result(json.dumps(_part(o)))
         return ''
 
-    def finish(
-        self,
-        note: str = None, # Optional trailing note appended when a turn stops early
-    ) -> str:
+    def finish(self, note: str = None) -> str:
         "Finalize and return the saved reply text, optionally appending `note`."
         return self.r.finish(note)
 
-
-def write_reply(
-    msgs: list[Msg], # Completed assistant and tool `Msg` objects for one turn
-) -> str:
+def write_reply(msgs: list[Msg]) -> str:
     "Serialize a completed turn's assistant and tool messages as a saved reply."
     return _core.write_reply(json.dumps([_part(p) for m in msgs for p in m.content]))
 
-
-def fmt2hist(
-    outp: str, # Saved reply Markdown containing optional `{.tool}` / `{.usage}` blocks
-) -> list[Msg]:
+def fmt2hist(outp: str) -> list[Msg]:
     "Parse saved reply `outp` into assistant and tool `Msg` objects."
     hist = [dict2msg(m) for m in json.loads(_core.reply_messages(outp))]
     for m in hist:
@@ -98,29 +86,21 @@ def fmt2hist(
 Use `parse_tools` to walk text and parsed `{.tool}` dictionaries in order, `set_result` to update one call's stored result in place without altering the rest of the reply, and `strip_tools` to remove tool and usage blocks.
 """
 
-
-def parse_tools(
-    s: str, # Saved reply Markdown
-) -> list[tuple[str, dict | None]]: # `(text, data)` segments (`data` is `None` for the trailing segment)
-    "Split `s` into `(text, data)` segments where `data` is each parsed `{.tool}` block dict."
+def parse_tools(s: str) -> list[tuple[str, dict | None]]:
+    "Split `s` into `(text, data)` segments where `data` is each parsed `{.tool}` block dict (`None` for the trailing segment)."
     return [tuple(o) for o in json.loads(_core.tool_segments(s))]
-
 
 from ._core import set_result
 
-
 def strip_tools(
-    s: str,            # Saved reply Markdown
-    tools: bool = True,# Remove `{.tool}` blocks?
-    usage: bool = True,# Remove `{.usage}` blocks?
+    s: str,             # Saved reply Markdown
+    tools: bool = True, # Remove `{.tool}` blocks?
+    usage: bool = True, # Remove `{.usage}` blocks?
 ) -> str:
     "Remove `{.tool}` and/or `{.usage}` fenced blocks from `s`."
     return _core.strip_blocks(s, [i for i, keep in ((tool_info, tools), (usage_info, usage)) if keep])
 
-
-def conv_tools(
-    s: str, # Reply text possibly containing legacy `<details>` tool/usage envelopes
-) -> str:
+def conv_tools(s: str) -> str:
     "Convert legacy `<details>` tool and usage envelopes in `s` to the fenced JSON wire format (idempotent)."
     def _tool(m):
         try: d = json.loads(m['json'].strip())
@@ -133,28 +113,16 @@ def conv_tools(
     return _lg_token.sub(_tok, _lg_tools.sub(_tool, s))
 
 
-"""## Display Markdown
+"""## Display Markdown"""
 
-`fmt_tools` rewrites wire-format `{.tool}` and `{.usage}` blocks into folded `::: details` divs for rendering.
-"""
-
-
-def fmt_tools(
-    s: str, # Saved reply Markdown with wire-format `{.tool}` / `{.usage}` blocks
-) -> str:
+def fmt_tools(s: str) -> str:
     "Rewrite fenced JSON tool and usage blocks in `s` into folded `::: details` display Markdown."
     return _core.fmt_tools(s)
 
-
-def tool_md(
-    d: dict, # Parsed `{.tool}` block dictionary
-) -> str:
+def tool_md(d: dict) -> str:
     "Render one parsed `{.tool}` block as a folded `::: details` div labeled `func(params)→result`."
     return _core.tool_md(json.dumps(d, ensure_ascii=False))
 
-
-def usage_md(
-    d: dict, # Parsed `{.usage}` block dictionary
-) -> str:
+def usage_md(d: dict) -> str:
     "Render one parsed `{.usage}` block as a folded `::: details` div labeled with cost or tokens."
     return _core.usage_md(json.dumps(d, ensure_ascii=False))

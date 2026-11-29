@@ -124,25 +124,23 @@ def build(
 
 
 def references(
-    nb,             # `Dialog` or ipynb notebook dict
-    prompt: str,    # ID of the target prompt cell
-    crafts=(),      # Craft/system prompt texts to scan alongside dialog cells
+    nb,          # `Dialog` or ipynb notebook dict
+    prompt: str, # ID of the target prompt cell
+    crafts=(),   # Craft/system prompt texts to scan alongside dialog cells
 ) -> dict: # Dict of sorted unique `'vars'`, `'cmds'`, and `'tools'` references
     "Return sorted unique `$` vars, commands, and `&` tool references from the prompt's prefit context."
     if isinstance(nb, Dialog): nb = get_ipynb(nb)
     return json.loads(_core.references(json.dumps(nb), prompt, json.dumps(crafts)))
 
 
-def count_tokens(
-    text: str, # Text to estimate tokens for
-) -> int:
+def count_tokens(text: str) -> int:
     "Return an approximate token count for `text` calibrated against OpenAI's o200k tokenizer."
     return _core.count_tokens(text)
 
 
 def dlg2hist(
-    dlg,            # `Dialog` or iterable of messages ending with a prompt
-    aim_info: dict, # Model capabilities dict (such as `fastllm` model info)
+    dlg,                 # `Dialog` or iterable of messages ending with a prompt
+    aim_info: dict,      # Model capabilities dict (such as `fastllm` model info)
     plain: bool = False, # Render prompts as bare content without the serving envelope?
 ) -> list: # Alternating `[user_parts, reply_str, ...]` turns
     "Convert `dlg` into alternating user parts and saved reply strings."
@@ -161,9 +159,9 @@ Use `dlg2chat` and `chat2dlg` to round-trip between an `aidialog.dialog.Dialog` 
 
 
 def dlg2chat(
-    dlg,                 # `Dialog` ending with a prompt
+    dlg,                   # `Dialog` or iterable of messages ending with a prompt
     aim_info: dict = None, # Model capabilities dict (every media modality when `None`)
-    plain: bool = False, # Render prompts as bare content without the serving envelope?
+    plain: bool = False,   # Render prompts as bare content without the serving envelope?
 ) -> list[Msg]:
     "Convert `dlg` into canonical chat `Msg` objects with each reply's tool calls recovered as structured parts."
     msgs = []
@@ -207,16 +205,12 @@ def chat2dlg(
     return dlg
 
 
-def reply2chat(
-    outp: str, # Saved reply Markdown
-) -> list[Msg]:
+def reply2chat(outp: str) -> list[Msg]:
     "Parse stored reply `outp` into canonical chat `Msg` objects in strict call/result alternation."
     return _seq_tools(fmt2hist(outp))
 
 
-def reply2dlg(
-    pmsg, # Prompt `Message` whose `ai_res` reply will be exploded
-) -> Dialog:
+def reply2dlg(pmsg) -> Dialog:
     "Explode `pmsg`'s AI reply into a `Dialog` of editable note and code messages."
     sub = Dialog(name=pmsg.id)
     sub.msg_cls = type(pmsg)
@@ -234,9 +228,7 @@ def reply2dlg(
     return sub
 
 
-def dlg2reply(
-    sub: Dialog, # Sub-dialog of note and code messages created by `reply2dlg`
-) -> str:
+def dlg2reply(sub: Dialog) -> str:
     "Implode a sub-dialog of note and code messages back into saved reply Markdown."
     msgs = []
     for m in sub.messages:
@@ -268,16 +260,13 @@ def msg2md(
     return _core.msg2md(json.dumps(msgs2ipynb([m])), language, weave)
 
 
-def msg2text(
-    m,                  # Single `Message`
-    part: str = 'input',# Part to extract (`'input'` source or plain-text `'output'`)
-) -> str:
-    "Extract input source or plain-text output for copying one message part."
+def msg2text(m, part: str = 'input') -> str:
+    "Extract `'input'` source or plain-text `'output'` for copying one message part."
     return _core.msg2text(json.dumps(msgs2ipynb([m])['cells'][0]), part)
 
 
 def msgs2py(
-    msgs,             # `Dialog` or iterable of messages
+    msgs,               # `Dialog` or iterable of messages
     full: bool = False, # Include commented non-code cells and outputs?
 ) -> str:
     "Export marked code cells, or a full Python transcript with non-code cells and outputs commented."
@@ -290,56 +279,40 @@ Convert individual messages and cell outputs into the XML and media parts that a
 """
 
 
-def cell_turn(
-    m,                    # Single `Message`
-    aim_info: dict = None,# Model capabilities dict
-) -> dict:
+def cell_turn(m, aim_info: dict = None) -> dict:
     "Return canonical model parts and normalized saved reply for one message without fitting or shortening call IDs."
     return json.loads(_core.cell_turn(*_cell(m), _caps(aim_info), getattr(m.dlg, 'path_', None) or ''))
 
 
-def cell_media(
-    m,                    # Single `Message`
-    aim_info: dict = None,# Model capabilities dict
-) -> list[dict]:
+def cell_media(m, aim_info: dict = None) -> list[dict]:
     "Return canonical Responses media parts for one message."
     return json.loads(_core.cell_media(*_cell(m), _caps(aim_info), getattr(m.dlg, 'path_', None) or ''))
 
 
-def cell_reply(
-    m, # Single `Message`
-) -> str | None:
+def cell_reply(m) -> str | None:
     "Return a prompt message's normalized saved reply, or `None` for other message types."
     return _core.cell_reply(_cell(m)[1])
 
 
-def hist_xml(
-    m, # Single `Message`
-) -> str:
+def hist_xml(m) -> str:
     "Render message `m` as the XML string a model reads."
     return _core.cell_xml(json.dumps(msgs2ipynb([m])['cells'][0]))
 
 
-def to_parts(
-    m,                    # Single `Message`
-    aim_info: dict = None,# Model capabilities dict
-) -> list:
+def to_parts(m, aim_info: dict = None) -> list:
     "Convert message `m` to history parts: its media followed by its XML."
     return _content(json.loads(_core.cell_parts(*_cell(m), _caps(aim_info), getattr(m.dlg, 'path_', None) or '')))
 
 
-def to_media(
-    m,                    # Single `Message`
-    aim_info: dict = None,# Model capabilities dict
-) -> list:
+def to_media(m, aim_info: dict = None) -> list:
     "Return the media message `m` shows a model: referenced attachments, marked links, then code output images."
     return _content(cell_media(m, aim_info))
 
 
 def tool_result(
-    outputs: list,        # Jupyter-style cell output dicts
-    aim_info: dict = None,# Model capabilities dict
-    code: bool = False,   # `True` when the tool ran code
+    outputs: list,         # Jupyter-style cell output dicts
+    aim_info: dict = None, # Model capabilities dict
+    code: bool = False,    # `True` when the tool ran code
 ) -> ToolResult:
     "Build a canonical `ToolResult` from notebook `outputs`, retaining Markdown and full-output flags."
     r = json.loads(_core.tool_result(json.dumps(outputs), _caps(aim_info), code))
@@ -347,18 +320,12 @@ def tool_result(
     return ToolResult(text=text if isinstance(text, str) else _parts(text), md=r['md'], full=r['full'])
 
 
-def output_parts(
-    m,                    # Single `Message`
-    aim_info: dict = None,# Model capabilities dict
-) -> list:
+def output_parts(m, aim_info: dict = None) -> list:
     "Return message `m`'s output images as `Part`s (each `<media>` tag and image, or an unavailable note)."
     return _parts(json.loads(_core.image_parts(json.dumps(m.output or []), _caps(aim_info))))
 
 
-def merge_media(
-    text: str,   # Tool output text
-    parts: list, # Media `Part` objects
-):
+def merge_media(text: str, parts: list):
     "Combine output `text` and media `parts` into one tool result: a string when no media remains, else parts then text."
     out = json.loads(_core.merge(text, json.dumps([resp_part(p) for p in parts])))['output']
     return out if isinstance(out, str) else _parts(out)
@@ -379,7 +346,7 @@ def media_item(
 
 
 def resize_img(
-    data: bytes,         # Raw bytes (raster image or arbitrary data)
+    data: bytes,             # Raw bytes (raster image or arbitrary data)
     max_im_sz: int = im_max, # Maximum pixel area (`width * height`)
 ) -> bytes:
     "Limit raster image area in `data` to `max_im_sz` pixels in the same format; non-image bytes are unchanged."
@@ -388,17 +355,15 @@ def resize_img(
 
 
 def prep_img(
-    data: bytes,         # Raw raster image bytes
-    mime: str,           # Image MIME type
+    data: bytes,           # Raw raster image bytes
+    mime: str,             # Image MIME type
     max_im_sz: int = None, # Maximum pixel area (defaults to `im_max`)
 ) -> bytes:
     "Limit raster image area before adding it to LLM context."
     return _core.resize(data, mime, max_im_sz or im_max)
 
 
-def pdf_pages(
-    b: bytes, # Raw PDF document bytes
-) -> int:
+def pdf_pages(b: bytes) -> int:
     "Return the page count of PDF `b` (largest `/Count` on a `/Pages` node, in clear text or inflated object streams)."
     return _core.pdf_pages(b)
 
@@ -410,49 +375,43 @@ Hosts evaluate `$` expressions and `&` references discovered by `references`, th
 
 
 def vars_tag(
-    aim_info: dict,   # Model capabilities dict
-    recs: dict = None,# Evaluated variable records mapping names to values/media
-) -> dict: # `dict(vars_tag=..., vars_bytes=...)`, or `{}` when all names are undefined
-    "Build the `<variables>` XML tag and media bytes for evaluated `recs`."
+    aim_info: dict,    # Model capabilities dict
+    recs: dict = None, # Evaluated variable records mapping names to values/media
+) -> dict:
+    "Build `dict(vars_tag=..., vars_bytes=...)` for evaluated `recs`, or `{}` when all names are undefined."
     if not (c := _vars(aim_info, recs)): return {}
     tag = c[0] if c[0].startswith('<variables>') else None
     return dict(vars_tag=tag, vars_bytes=c[1:] if tag else c)
 
 
 def vars_hist(
-    aim_info: dict,   # Model capabilities dict
-    recs: dict = None,# Evaluated variable records
-) -> list: # `[vars_turn, ack]` history pair, or `[]` when all names are undefined
-    "Build one history turn holding evaluated `recs` followed by its acknowledgement."
+    aim_info: dict,    # Model capabilities dict
+    recs: dict = None, # Evaluated variable records mapping names to values/media
+) -> list:
+    "Build `[vars_turn, ack]` holding evaluated `recs`, or `[]` when all names are undefined."
     return [c, _core.VARS_REPLY] if (c := _vars(aim_info, recs)) else []
 
 
-def get_refs(
-    cts: str, # Markdown or prompt text to scan
-) -> list[str] | None:
+def get_refs(cts: str) -> list[str] | None:
     "Return sorted unique names referenced as `` &`name` `` or `` &`[a, b]` `` in `cts`, or `None` when none match."
     return sorted(set(json.loads(_core.cell_refs(json.dumps(dict(cell_type='markdown', source=cts, metadata={}))))['tools'])) or None
 
 
-def get_exprs(
-    msgs: list, # Messages to scan for prompt `$` expressions
-) -> list[str]:
+def get_exprs(msgs: list) -> list[str]:
     "Return sorted unique `$` expressions across the prompt messages of `msgs`."
     cells = [dict(cell_type='code', source=m.content or '', metadata=dict(solveit_ai=True)) for m in msgs if m.msg_type == sprompt]
     return sorted({o for c in cells for o in json.loads(_core.cell_refs(json.dumps(c)))['vars']})
 
 
 def task_tags(
-    task: str,      # Prompt text
-    sid: str = None,# Optional message ID placed on `<prompt sid="...">`
+    task: str,       # Prompt text
+    sid: str = None, # Optional message ID placed on `<prompt sid="...">`
 ) -> str:
     "Wrap `task` in the `<instructions>` and `<prompt>` envelope that a model reads."
     return _core.envelope(task, sid or '')
 
 
-def warning_tag(
-    warning: str, # Warning text
-) -> str | None:
+def warning_tag(warning: str) -> str | None:
     "Wrap non-empty `warning` in a `<system-reminder>` tag, or return `None` when empty."
     return _core.reminder(warning) if warning else None
 
@@ -460,30 +419,22 @@ def warning_tag(
 """## Helpers"""
 
 
-def tool_call(
-    m, # Code `Message`
-) -> dict | None: # `dict(name=..., arguments=...)`, or `None` if not a literal tool call
+def tool_call(m) -> dict | None:
     "Parse `dict(name=..., arguments=...)` when code message `m`'s source is a literal keyword-only call."
     if m.msg_type != scode or (p := _parse_call(m.content)) is None: return None
     return dict(name=p[0], arguments=p[1])
 
 
-def is_shown(
-    m, # Single `Message`
-) -> bool:
+def is_shown(m) -> bool:
     "Return whether dialog context includes message `m` (apart from an explicitly addressed prompt)."
     return _core.shown(_cell(m)[1])
 
 
-def is_nameerr(
-    r, # Evaluated variable record
-) -> bool:
+def is_nameerr(r) -> bool:
     "Return whether evaluated record `r` represents an undefined name error."
     return _core.is_nameerr(json.dumps(r, default=str))
 
 
-def jwrap(
-    txts: list = [''], # String or list of strings to wrap
-) -> list[dict]:
+def jwrap(txts: list = ['']) -> list[dict]:
     "Wrap plain text `txts` as minimal Jupyter stdout stream output dicts."
     return [dict(output_type='stream', name='stdout', text=txt) for txt in listify(txts)]
