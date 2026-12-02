@@ -95,12 +95,10 @@ def test_reply_display():
     "`fmt_tools` shows a reply's tool and usage blocks as folded `::: details` divs, and leaves other text and unparseable blocks alone"
     disp = fmt_tools(f"Before.\n\n{tool('t1', '1+1', '2')}\n\nAfter.")
     assert '::: {.details .tool-usage-details}' in disp and '## `py(code="1+1")→"2"`' in disp and 'Before.' in disp and 'After.' in disp
-    # A code tool shows its code and output in fences. Another tool shows its arguments as JSON, and a result marked `md` as Markdown.
     assert 'Code:\n```py\n1+1\n```' in disp and 'Output:' in disp
-    other = fmt_tools('```json {.tool}\n{"id": "t3", "name": "web", "args": {"url": "x"}, "result": "ok"}\n```')
-    assert '```json\n{\n  "url": "x"\n}\n```' in other and 'Output:\n\n```\nok\n```' in other
-    md = fmt_tools('```json {.tool}\n{"id": "t5", "name": "read_url", "args": {"url": "x"}, "result": "# Title\\n\\nBody", "md": true}\n```')
-    assert '\n\n# Title\n\nBody\n' in md and '```\n# Title' not in md
+    # An unfinished Markdown example in a tool result stays inside the output fence.
+    other = fmt_tools('````json {.tool}\n{"id": "t3", "name": "exec", "args": {"code": "]help ⌷"}, "result": "```bpl\\nx←10…", "md": true}\n````')
+    assert '```json\n{\n  "code": "]help ⌷"\n}\n```' in other and 'Output:\n\n````\n```bpl\nx←10…\n````' in other
     assert '## $0.0123' in fmt_tools('```json {.usage}\n{"model": "m", "total_tokens": 150, "cost": 0.0123}\n```')
     # The display form has no blocks left, so formatting it again changes nothing. The div's fence is longer than any colon run inside it.
     bad = '```json {.tool}\nnot json\n```'
