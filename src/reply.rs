@@ -408,18 +408,12 @@ pub fn tool_md(d: &Value) -> String {
     let code = code_arg.and_then(|k| args.and_then(|m| m.get(k))).filter(|v| !v.is_null());
     let res_text = res.filter(|v| !v.is_null()).map(val_str).filter(|s| !s.trim().is_empty());
     let mut body = if let Some(c) = code {
-        let mut b = format!("Code:\n{}", fenced(&val_str(c), name));
-        if let Some(rs) = res_text { b.push_str(&format!("\n\nOutput:\n\n{}", fenced(&rs, ""))); }
-        b
+        format!("Code:\n{}", fenced(&val_str(c), name))
     } else {
         let pretty = serde_json::to_string_pretty(&args.cloned().map(Value::Object).unwrap_or_else(|| Value::Object(Map::new()))).unwrap_or_default();
-        let mut b = format!("Args:\n{}", fenced(&pretty, "json"));
-        if let Some(rs) = res_text {
-            if d.get("md").and_then(Value::as_bool) == Some(true) { b.push_str(&format!("\n\n{rs}")); }
-            else { b.push_str(&format!("\n\nOutput:\n\n{}", fenced(&rs, ""))); }
-        }
-        b
+        format!("Args:\n{}", fenced(&pretty, "json"))
     };
+    if let Some(rs) = res_text { body.push_str(&format!("\n\nOutput:\n\n{}", fenced(&rs, ""))); }
     body = format!("## {label}\n\n{body}");
     fenced_ch(&body, " {.details .tool-usage-details}", ':')
 }
