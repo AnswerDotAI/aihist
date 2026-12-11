@@ -15,8 +15,8 @@ pub mod paths;
 #[cfg(feature = "full")] pub mod tokens;
 
 #[cfg(feature = "full")] pub use export::{dlg2md, dlg2md_nb, msg2md, msg2md_in, msg2text, msgs2py};
-#[cfg(feature = "full")] pub use reply::{fmt_tools, tool_md, usage_md};
 #[cfg(feature = "full")] pub use input::{TITLE_INSTR, clean_title, title_input};
+#[cfg(feature = "full")] pub use reply::{fmt_tools, tool_md, usage_md};
 
 /// What a model can read, as a model catalog entry or fastllm's `get_model_info` gives it
 #[cfg(feature = "full")]

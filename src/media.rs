@@ -114,9 +114,7 @@ fn lanczos_weights(old_len: usize, new_len: usize) -> Vec<(usize, Vec<f32>)> {
         if sum.abs() > 1e-12 {
             for w in &mut ws { *w /= sum; }
             (left, ws.into_iter().map(|w| w as f32).collect())
-        } else {
-            (center.round().clamp(0.0, (old_len - 1) as f64) as usize, vec![1.0])
-        }
+        } else { (center.round().clamp(0.0, (old_len - 1) as f64) as usize, vec![1.0]) }
     }).collect()
 }
 
@@ -128,10 +126,7 @@ fn resample(src: &[u8], w: usize, h: usize, nw: usize, nh: usize, ch: usize) -> 
         let trow = &mut tmp[y * nw * ch..(y + 1) * nw * ch];
         for (x, (left, ws)) in xw.iter().enumerate() {
             let mut acc = [0f32; 4];
-            for (k, &wt) in ws.iter().enumerate() {
-                let p = &srow[(*left + k) * ch..];
-                for c in 0..ch { acc[c] += p[c] as f32 * wt; }
-            }
+            for (k, &wt) in ws.iter().enumerate() { let p = &srow[(*left + k) * ch..]; for c in 0..ch { acc[c] += p[c] as f32 * wt; } }
             trow[x * ch..(x + 1) * ch].copy_from_slice(&acc[..ch]);
         }
     }
@@ -141,10 +136,7 @@ fn resample(src: &[u8], w: usize, h: usize, nw: usize, nh: usize, ch: usize) -> 
         let drow = &mut dst[y * nw * ch..(y + 1) * nw * ch];
         for x in 0..nw {
             let mut acc = [0f32; 4];
-            for (k, &wt) in ws.iter().enumerate() {
-                let p = &tmp[((*top + k) * nw + x) * ch..];
-                for c in 0..ch { acc[c] += p[c] * wt; }
-            }
+            for (k, &wt) in ws.iter().enumerate() { let p = &tmp[((*top + k) * nw + x) * ch..]; for c in 0..ch { acc[c] += p[c] * wt; } }
             for c in 0..ch { drow[x * ch + c] = acc[c].round().clamp(0.0, 255.0) as u8; }
         }
     }
@@ -166,11 +158,8 @@ pub fn resize(data: Vec<u8>, mime: &str, max: u32) -> Result<Vec<u8>, String> {
             let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
             buf.truncate(info.buffer_size());
             let ch = match info.color_type {
-                png::ColorType::Grayscale => 1,
-                png::ColorType::GrayscaleAlpha => 2,
-                png::ColorType::Rgb => 3,
-                png::ColorType::Rgba => 4,
-                other => return Err(format!("unsupported png color type {other:?}")),
+                png::ColorType::Grayscale => 1, png::ColorType::GrayscaleAlpha => 2, png::ColorType::Rgb => 3, png::ColorType::Rgba => 4,
+                other => return Err(format!("unsupported png color type {other:?}"))
             };
             (buf, w, h, ch)
         }
@@ -204,7 +193,9 @@ pub fn resize(data: Vec<u8>, mime: &str, max: u32) -> Result<Vec<u8>, String> {
     match mime {
         "image/png" => {
             let mut enc = png::Encoder::new(&mut out, nw, nh);
-            enc.set_color(match ch { 1 => png::ColorType::Grayscale, 2 => png::ColorType::GrayscaleAlpha, 3 => png::ColorType::Rgb, _ => png::ColorType::Rgba });
+            enc.set_color(match ch {
+                1 => png::ColorType::Grayscale, 2 => png::ColorType::GrayscaleAlpha, 3 => png::ColorType::Rgb, _ => png::ColorType::Rgba
+            });
             enc.set_depth(png::BitDepth::Eight);
             let mut writer = enc.write_header().map_err(|e| e.to_string())?;
             writer.write_image_data(&resized).map_err(|e| e.to_string())?;

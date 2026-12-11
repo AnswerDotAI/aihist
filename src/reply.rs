@@ -236,12 +236,7 @@ const FILTERED: &str = "AI server provider content filter was applied to this re
 
 /// Outcome of applying one Responses API stream event to a `Reply`.
 #[derive(Debug, Default)]
-pub struct Event<'a> {
-    pub shown: String,
-    pub thinking: Option<&'a str>,
-    pub call: Option<Call>,
-    pub response: Option<&'a Value>,
-}
+pub struct Event<'a> { pub shown: String, pub thinking: Option<&'a str>, pub call: Option<Call>, pub response: Option<&'a Value> }
 
 fn response_call(item: &Value, id_key: &str) -> Call {
     let arguments = item["arguments"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
@@ -465,9 +460,7 @@ pub fn tool_md(d: &Value) -> String {
     let code_arg = match name { "py" | "python" => Some("code"), "bash" => Some("cmd"), _ => None };
     let code = code_arg.and_then(|k| args.and_then(|m| m.get(k))).filter(|v| !v.is_null());
     let res_text = res.filter(|v| !v.is_null()).map(val_str).filter(|s| !s.trim().is_empty());
-    let mut body = if let Some(c) = code {
-        format!("Code:\n{}", fenced(&val_str(c), name))
-    } else {
+    let mut body = if let Some(c) = code { format!("Code:\n{}", fenced(&val_str(c), name)) } else {
         let pretty = serde_json::to_string_pretty(&args.cloned().map(Value::Object).unwrap_or_else(|| Value::Object(Map::new()))).unwrap_or_default();
         format!("Args:\n{}", fenced(&pretty, "json"))
     };

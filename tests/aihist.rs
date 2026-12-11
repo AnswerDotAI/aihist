@@ -138,11 +138,18 @@ fn apply_event_updates_reply_and_usage() {
     assert_eq!((c.id.as_deref(), c.name.as_str(), c.arguments["code"].as_str()), (Some("c1"), "exec", Some("1+1")));
     let ev = json!({"type": "response.output_item.done", "item": {"type": "server_tool_call", "id": "s1", "name": "search", "arguments": "{}", "output": "ok", "md": true}});
     assert!(r.apply_event(&ev).unwrap().call.is_none());
-    assert!(matches!(r.parts.last(), Some(aihist::reply::Part::ToolUse(c)) if c.server && c.id.as_deref() == Some("s1") && c.text.as_deref() == Some("ok") && c.md));
+    assert!(
+        matches!(r.parts.last(), Some(aihist::reply::Part::ToolUse(c)) if c.server && c.id.as_deref() == Some("s1") && c.text.as_deref() == Some("ok") && c.md)
+    );
     assert!(r.apply_event(&json!({"type": "response.created"})).unwrap().shown.is_empty());
     let done = json!({"type": "response.completed", "response": {"model": "m", "messages": [], "usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5, "input_tokens_details": {"cached_tokens": 1, "cache_write_tokens": 4}, "output_tokens_details": {"reasoning_tokens": 6}, "web_search_requests": 1, "cost": 0.25, "balance": 9.5}}});
     assert_eq!(r.apply_event(&done).unwrap().response, Some(&done["response"]));
-    assert_eq!((r.usage.model.as_str(), r.usage.prompt_tokens, r.usage.completion_tokens, r.usage.total_tokens, r.usage.cached_tokens, r.usage.cache_creation_tokens, r.usage.reasoning_tokens, r.usage.web_search_requests, r.usage.cost, r.usage.balance), ("m", 3, 2, 5, 1, 4, 6, 1, 0.25, Some(9.5)));
+    assert_eq!(
+        (
+            r.usage.model.as_str(), r.usage.prompt_tokens, r.usage.completion_tokens, r.usage.total_tokens, r.usage.cached_tokens,
+            r.usage.cache_creation_tokens, r.usage.reasoning_tokens, r.usage.web_search_requests, r.usage.cost, r.usage.balance
+        ), ("m", 3, 2, 5, 1, 4, 6, 1, 0.25, Some(9.5))
+    );
     let ev = json!({"type": "response.incomplete", "response": {"incomplete_details": {"reason": "content_filter"}}});
     let inc = r.apply_event(&ev).unwrap();
     assert!(inc.response.is_some() && inc.shown.contains("content filter"));
@@ -154,7 +161,10 @@ fn apply_event_updates_reply_and_usage() {
 #[test]
 fn title_input_and_clean_title() {
     assert_eq!(aihist::title_input(&[json!({"cell_type": "code", "source": "  ", "outputs": []})]), None);
-    let cells = [json!({"cell_type": "code", "source": "x = 1", "outputs": [{"output_type": "stream", "name": "stdout", "text": "2\n"}]}), json!({"cell_type": "markdown", "source": "é".repeat(8100)})];
+    let cells = [
+        json!({"cell_type": "code", "source": "x = 1", "outputs": [{"output_type": "stream", "name": "stdout", "text": "2\n"}]}),
+        json!({"cell_type": "markdown", "source": "é".repeat(8100)}),
+    ];
     let got = aihist::title_input(&cells).unwrap();
     assert!(got.starts_with("code: x = 1\n\nOutput: 2") && got.chars().count() == 8000);
     assert_eq!(aihist::clean_title("  \"foo/bar\\baz\t\n\x07qux\"  ").as_deref(), Some("foo bar baz qux"));
