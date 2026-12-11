@@ -231,6 +231,32 @@ impl Usage {
     }
 }
 
+const CUT_OFF: &str = "Response was cut off at token limit.";
+const FILTERED: &str = "AI server provider content filter was applied to this request.";
+
+/// Outcome of applying one Responses API stream event to a `Reply`.
+#[derive(Debug, Default)]
+pub struct Event<'a> {
+    pub shown: String,
+    pub thinking: Option<&'a str>,
+    pub call: Option<Call>,
+    pub response: Option<&'a Value>,
+}
+
+fn response_call(item: &Value, id_key: &str) -> Call {
+    let arguments = item["arguments"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+    Call { id: item[id_key].as_str().map(String::from), name: item["name"].as_str().unwrap_or_default().into(), arguments,
+        text: item["output"].as_str().map(String::from), md: item["md"] == true, ..Default::default() }
+}
+
+fn response_usage(r: &Value) -> Usage {
+    let (u, n) = (&r["usage"], |v: &Value| v.as_u64().unwrap_or(0));
+    Usage { model: r["model"].as_str().unwrap_or_default().into(), prompt_tokens: n(&u["input_tokens"]), completion_tokens: n(&u["output_tokens"]),
+        total_tokens: n(&u["total_tokens"]), cached_tokens: n(&u["input_tokens_details"]["cached_tokens"]),
+        cache_creation_tokens: n(&u["input_tokens_details"]["cache_write_tokens"]), reasoning_tokens: n(&u["output_tokens_details"]["reasoning_tokens"]),
+        web_search_requests: n(&u["web_search_requests"]), cost: u["cost"].as_f64().unwrap_or(0.0), balance: u["balance"].as_f64() }
+}
+
 /// A turn's reply as it streams in. Each method returns the text to show on the stream, and `finish` gives the reply to store.
 #[derive(Debug, Default)]
 pub struct Reply { pub parts: Vec<Part>, pub usage: Usage, last_thinking: Option<bool> }
@@ -274,6 +300,38 @@ impl Reply {
         let Some(note) = note else { return write(&self.parts, usage.then_some(&self.usage)); };
         let partial = write(&self.parts, None);
         if partial.is_empty() { note.into() } else { format!("{partial}\n\n{note}") }
+    }
+
+    /// Apply one decoded Responses API stream event, returning text to display, any raw thinking delta, a finished client call, or the terminal `response` object.
+    pub fn apply_event<'a>(&mut self, ev: &'a Value) -> Result<Event<'a>, String> {
+        let (kind, item) = (ev["type"].as_str().unwrap_or_default(), &ev["item"]);
+        let mut out = Event::default();
+        match kind {
+            "response.output_text.delta" => out.shown = self.text(ev["delta"].as_str().unwrap_or_default()),
+            "response.output_item.added" if item["type"] == "reasoning" => out.shown = self.thinking(),
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                out.thinking = ev["delta"].as_str();
+                out.shown = self.thinking();
+            }
+            "response.output_item.done" if item["type"] == "function_call" => {
+                let c = response_call(item, "call_id");
+                out.shown = self.call(c.clone());
+                out.call = Some(c);
+            }
+            "response.output_item.done" if item["type"] == "server_tool_call" => out.shown = self.call(Call { server: true, ..response_call(item, "id") }),
+            "response.completed" | "response.incomplete" => {
+                let r = &ev["response"];
+                self.usage += response_usage(r);
+                if kind == "response.incomplete" {
+                    let msg = if r["incomplete_details"]["reason"] == "content_filter" { FILTERED } else { CUT_OFF };
+                    out.shown = self.text(&format!("\n\n<warning>{msg}</warning>"));
+                }
+                out.response = Some(r);
+            }
+            "error" => return Err(format!("{}: {}", ev["code"].as_str().unwrap_or("error"), ev["message"].as_str().unwrap_or_default())),
+            _ => {}
+        }
+        Ok(out)
     }
 }
 
