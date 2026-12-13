@@ -26,7 +26,7 @@ The Python extension is the `py` package. It depends on the root crate, is never
 
 I/O bindings release the GIL and use one lazily initialized Tokio runtime with one worker and one HTTP client. Rust hosts supply their own client and runtime. Model input fits original cell indices before loading the retained history's media. Full transcript grouping retains complete call IDs; only `input::build` applies the existing model-input 64-character normalization.
 
-aihist keeps aidialog's notebook and saved-reply formats. aidialog writes saved replies for fastllm, so a saved reply has two writers, aidialog's `hist2fmt` and this crate's `reply::write`. `tests/test_basic.py` checks that they write the same blocks.
+aihist keeps aidialog's notebook and saved-reply formats. aidialog writes saved replies for fastllm, so a saved reply has two writers, aidialog's `hist2fmt` and this crate's `reply::Reply::finish`. `tests/test_basic.py` checks that they write the same blocks.
 
 ## Versioning
 

@@ -159,6 +159,7 @@ fn clean_cli(s: &str) -> String {
 
 /// A tool call's result
 #[cfg(feature = "full")]
+#[derive(Default)]
 pub struct ToolResult {
     /// For the model: the text alone, or Responses content parts when there is media
     pub output: Value,

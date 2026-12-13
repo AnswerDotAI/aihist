@@ -136,11 +136,14 @@ fn apply_event_updates_reply_and_usage() {
     assert_eq!(r.apply_event(&json!({"type": "response.output_text.delta", "delta": "hi"})).unwrap().shown, "\n\nhi");
     let c = r.apply_event(&json!({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "c1", "name": "exec", "arguments": "{\"code\":\"1+1\"}"}})).unwrap().call.unwrap();
     assert_eq!((c.id.as_deref(), c.name.as_str(), c.arguments["code"].as_str()), (Some("c1"), "exec", Some("1+1")));
-    let ev = json!({"type": "response.output_item.done", "item": {"type": "server_tool_call", "id": "s1", "name": "search", "arguments": "{}", "output": "ok", "md": true}});
+    let item = json!({"type": "server_tool_call", "id": "s1", "name": "search", "arguments": "{}"});
+    assert!(r.apply_event(&json!({"type":"response.output_item.added", "item":item})).unwrap().shown.contains("⏳"));
+    r.apply_event(&json!({"type":"response.output_text.delta", "delta":"answer"})).unwrap();
+    let ev = json!({"type":"response.output_item.done", "item":{"type":"server_tool_call", "id":"s1", "output":"ok", "md":true}});
     assert!(r.apply_event(&ev).unwrap().call.is_none());
-    assert!(
-        matches!(r.parts.last(), Some(aihist::reply::Part::ToolUse(c)) if c.server && c.id.as_deref() == Some("s1") && c.text.as_deref() == Some("ok") && c.md)
-    );
+    let saved = r.finish(None, false);
+    use aihist::reply::Block::{Text, Tool};
+    assert!(matches!(&aihist::reply::parse(&saved)[..], [Text(_), Tool(t), Text(s)] if t.server && t.result == "ok" && t.md && s == "answer"));
     assert!(r.apply_event(&json!({"type": "response.created"})).unwrap().shown.is_empty());
     let done = json!({"type": "response.completed", "response": {"model": "m", "messages": [], "usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5, "input_tokens_details": {"cached_tokens": 1, "cache_write_tokens": 4}, "output_tokens_details": {"reasoning_tokens": 6}, "web_search_requests": 1, "cost": 0.25, "balance": 9.5}}});
     assert_eq!(r.apply_event(&done).unwrap().response, Some(&done["response"]));

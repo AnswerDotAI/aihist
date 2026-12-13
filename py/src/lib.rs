@@ -181,14 +181,6 @@ fn set_result(text: &str, id: &str, result: &str) -> String { reply::set_result(
 #[pyfunction]
 fn strip_blocks(text: &str, infos: Vec<String>) -> String { reply::strip_blocks(text, &infos.iter().map(String::as_str).collect::<Vec<_>>()) }
 
-/// A turn as a saved reply: `parts`, aidialog `msg2dict` parts as JSON, then `usage`'s block
-#[pyfunction]
-#[pyo3(signature = (parts, usage=None))]
-fn write_reply(parts: &str, usage: Option<&str>) -> PyResult<String> {
-    let usage: Option<reply::Usage> = usage.map(de).transpose()?;
-    Ok(reply::write(&de::<Vec<reply::Part>>(parts)?, usage.as_ref()))
-}
-
 /// Display Markdown for one parsed `{.tool}` block JSON string
 #[pyfunction]
 fn tool_md(block: &str) -> PyResult<String> { Ok(reply::tool_md(&de(block)?)) }
@@ -237,10 +229,11 @@ impl Reply {
     fn text(&mut self, delta: &str) -> String { self.0.text(delta) }
     /// Show that the model is thinking
     fn thinking(&mut self) -> String { self.0.thinking() }
-    /// Add a tool call, `msg2dict`'s form of a `ToolUse` as JSON, returning the text to show
-    fn call(&mut self, c: &str) -> PyResult<String> { Ok(self.0.call(de(c)?)) }
-    /// Add a client call's result, returning its completed block for the stream
-    fn result(&mut self, r: &str) -> PyResult<String> { Ok(self.0.result(de(r)?)) }
+    fn begin(&mut self, call: &str) -> PyResult<String> { Ok(self.0.begin(de(call)?)) }
+    #[pyo3(signature = (id, text, md, full))]
+    fn complete(&mut self, id: Option<&str>, text: String, md: bool, full: bool) -> String {
+        self.0.complete(id, output::ToolResult { text, md, full, ..Default::default() })
+    }
     /// Add a response's usage, fastllm `UsageStats` fields as JSON
     fn usage(&mut self, u: &str) -> PyResult<()> { self.0.usage += de::<reply::Usage>(u)?; Ok(()) }
     /// The reply to store, with its usage block when `usage`. A `note` ends a reply cut short.
@@ -286,7 +279,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tool_segments, m)?)?;
     m.add_function(wrap_pyfunction!(set_result, m)?)?;
     m.add_function(wrap_pyfunction!(strip_blocks, m)?)?;
-    m.add_function(wrap_pyfunction!(write_reply, m)?)?;
     m.add_function(wrap_pyfunction!(tool_md, m)?)?;
     m.add_function(wrap_pyfunction!(usage_md, m)?)?;
     m.add_function(wrap_pyfunction!(fmt_tools, m)?)?;

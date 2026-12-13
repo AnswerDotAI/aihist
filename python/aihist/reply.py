@@ -36,14 +36,6 @@ _lg_token_tag = "<details class='token-usage-details'(?: markdown='1')?>"
 _lg_tools = re.compile(fr"^{_lg_tool_tag}\n*(?:<summary>.*?</summary>\n*)?\n*```json\n+(?P<json>.*?)\n+```\n+</details>", flags=re.DOTALL|re.MULTILINE)
 _lg_token = re.compile(fr"^{_lg_token_tag}\n*<summary>(?P<summ>.*?)</summary>\n*\n*`(?P<det>.*?)`\n*\n*</details>\n?", flags=re.DOTALL|re.MULTILINE)
 
-def _part(p):
-    "Part `p` for the reply writer, preserving tool text's `md` and `full` flags"
-    if isinstance(p, Thinking): return dict(type=p.type)
-    text = getattr(p, 'text', None)
-    if not isinstance(p, (ToolUse, ToolResult)): return dict(type='text', text=text)
-    return dict(type=p.type, id=p.id, name=p.name or '', arguments=p.arguments or {}, server=p.server,
-        text=tool_text(text) if text is not None else None, md=p.md or isinstance(text, MdStr), full=p.full or isinstance(text, FullResponse))
-
 """## Streaming and writing replies
 
 `Reply` accumulates streamed items as a turn runs and returns the text to display after each chunk. Call `finish` when a turn stops early. Use `write_reply` to serialize completed assistant and tool messages, and `fmt2hist` to parse a saved reply back into chat messages.
@@ -60,9 +52,12 @@ class Reply:
         "Add a stream item and return the incremental text to display."
         if isinstance(o, Thinking): return self.r.thinking()
         if isinstance(o, Text): return self.r.text(o.text or '')
-        if isinstance(o, ToolUse): return self.r.call(json.dumps(_part(o)))
-        if isinstance(o, ToolResult): return self.r.result(json.dumps(_part(o)))
-        return ''
+        if not isinstance(o, (ToolUse, ToolResult)): return ''
+        text = tool_text(o.text) if o.text is not None else ''
+        md,full = o.md or isinstance(o.text, MdStr),o.full or isinstance(o.text, FullResponse)
+        if isinstance(o, ToolResult): return self.r.complete(o.id, text, md, full)
+        return self.r.begin(json.dumps(dict(id=o.id, name=o.name or '', arguments=o.arguments or {}, server=o.server,
+            text=text if o.server else None, md=md, full=full)))
 
     def finish(self, note: str = None) -> str:
         "Finalize and return the saved reply text, optionally appending `note`."
@@ -70,7 +65,12 @@ class Reply:
 
 def write_reply(msgs: list[Msg]) -> str:
     "Serialize a completed turn's assistant and tool messages as a saved reply."
-    return _core.write_reply(json.dumps([_part(p) for m in msgs for p in m.content]))
+    r = Reply()
+    for m in msgs:
+        for p in m.content:
+            if isinstance(p, (ToolUse, ToolResult)): r.add(p)
+            elif not isinstance(p, Thinking) and (t:=(getattr(p, 'text', None) or '').strip()): r.add(Text('\n\n'+t))
+    return r.finish()
 
 def fmt2hist(outp: str) -> list[Msg]:
     "Parse saved reply `outp` into assistant and tool `Msg` objects."
@@ -86,7 +86,9 @@ def fmt2hist(outp: str) -> list[Msg]:
 Use `parse_tools` to walk text and parsed `{.tool}` dictionaries in order, `set_result` to update one call's stored result in place without altering the rest of the reply, and `strip_tools` to remove tool and usage blocks.
 """
 
-def parse_tools(s: str) -> list[tuple[str, dict | None]]:
+ToolSegment = tuple[str, dict | None]
+
+def parse_tools(s: str) -> list[ToolSegment]:
     "Split `s` into `(text, data)` segments where `data` is each parsed `{.tool}` block dict (`None` for the trailing segment)."
     return [tuple(o) for o in json.loads(_core.tool_segments(s))]
 

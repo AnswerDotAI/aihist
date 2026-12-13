@@ -1,5 +1,6 @@
-//! The stored reply format: a prompt's reply as Markdown, with each tool call in a fenced `json {.tool}` block holding its `id`, `name`, `args` and `result`, and usage in a `json {.usage}` block. `parse` reads a stored reply into blocks, `items` turns blocks into Responses input items for the model, and `write` writes a turn as a stored reply.
+//! The stored reply format: a prompt's reply as Markdown, with each tool call in a fenced `json {.tool}` block holding its `id`, `name`, `args` and `result`, and usage in a `json {.usage}` block. `parse` reads a stored reply into blocks, `items` turns blocks into Responses input items for the model, and `Reply::finish` writes a turn as a stored reply.
 
+use crate::output::ToolResult;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -129,7 +130,7 @@ pub fn messages(blocks: &[Block]) -> Vec<HistoryMsg> {
                     res.push(HistoryMsg { role: "assistant", content: std::mem::take(&mut asst) });
                     res.push(HistoryMsg { role: "tool", content: std::mem::take(&mut outs) });
                 }
-                asst.push(Part::Text { text: Some(t.clone()) });
+                asst.push(Part::Text { text: t.clone() });
             }
             Block::Tool(t) => {
                 asst.push(Part::ToolUse(Call { id: Some(t.id.clone()), name: t.name.clone(), arguments: t.args.as_object().cloned().unwrap_or_default(),
@@ -142,7 +143,7 @@ pub fn messages(blocks: &[Block]) -> Vec<HistoryMsg> {
     let ends_with_outputs = !outs.is_empty();
     if !asst.is_empty() { res.push(HistoryMsg { role: "assistant", content: asst }); }
     if !outs.is_empty() { res.push(HistoryMsg { role: "tool", content: outs }); }
-    if res.is_empty() || ends_with_outputs { res.push(HistoryMsg { role: "assistant", content: vec![Part::Text { text: Some(".".into()) }] }); }
+    if res.is_empty() || ends_with_outputs { res.push(HistoryMsg { role: "assistant", content: vec![Part::Text { text: ".".into() }] }); }
     res
 }
 
@@ -152,12 +153,11 @@ pub fn items(blocks: &[Block]) -> Vec<Value> {
     for m in messages(blocks) {
         for p in m.content {
             match p {
-                Part::Text { text: Some(t) } => res.push(assistant(&t)),
+                Part::Text { text: t } => res.push(assistant(&t)),
                 Part::ToolUse(c) => {
                     res.push(json!({"type": "function_call", "call_id": c.id, "name": c.name, "arguments": Value::Object(c.arguments).to_string()}))
                 }
                 Part::ToolResult(c) => res.push(json!({"type": "function_call_output", "call_id": c.id, "output": c.text.unwrap_or_default()})),
-                _ => {}
             }
         }
     }
@@ -169,10 +169,10 @@ const MX: usize = 5000;
 
 fn limit_text(text: &str) -> String { crate::output::keep_ends(text.into(), 0, crate::output::TEXT_MAX) }
 
-/// One part of a turn, in the order the model produced it, tagged as aidialog's `msg2dict` tags parts. Other part types, such as thinking, aren't stored.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A saved reply's parts for replay as aidialog `msg2dict` messages.
+#[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum Part { Text { text: Option<String> }, Refusal { text: Option<String> }, ToolUse(Call), ToolResult(Call), #[serde(other)] Other }
+pub enum Part { Text { text: String }, ToolUse(Call), ToolResult(Call) }
 
 /// A tool call or its result. A server call carries its result in `text`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -240,8 +240,7 @@ pub struct Event<'a> { pub shown: String, pub thinking: Option<&'a str>, pub cal
 
 fn response_call(item: &Value, id_key: &str) -> Call {
     let arguments = item["arguments"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
-    Call { id: item[id_key].as_str().map(String::from), name: item["name"].as_str().unwrap_or_default().into(), arguments,
-        text: item["output"].as_str().map(String::from), md: item["md"] == true, ..Default::default() }
+    Call { id: item[id_key].as_str().map(String::from), name: item["name"].as_str().unwrap_or_default().into(), arguments, ..Default::default() }
 }
 
 fn response_usage(r: &Value) -> Usage {
@@ -252,9 +251,11 @@ fn response_usage(r: &Value) -> Usage {
         web_search_requests: n(&u["web_search_requests"]), cost: u["cost"].as_f64().unwrap_or(0.0), balance: u["balance"].as_f64() }
 }
 
+#[derive(Debug)]
+enum Row { Text(String), Pending(Call), Tool(String) }
 /// A turn's reply as it streams in. Each method returns the text to show on the stream, and `finish` gives the reply to store.
 #[derive(Debug, Default)]
-pub struct Reply { pub parts: Vec<Part>, pub usage: Usage, last_thinking: Option<bool> }
+pub struct Reply { rows: Vec<Row>, pub usage: Usage, pub has_local_call: bool, last_thinking: Option<bool> }
 
 impl Reply {
     /// A blank line when the stream crosses between thinking and other text
@@ -266,35 +267,54 @@ impl Reply {
 
     /// Add text the model wrote
     pub fn text(&mut self, delta: &str) -> String {
-        match self.parts.last_mut() { Some(Part::Text { text: Some(t) }) => t.push_str(delta), _ => self.parts.push(Part::Text { text: Some(delta.into()) }) }
+        match self.rows.last_mut() { Some(Row::Text(t)) => t.push_str(delta), _ => self.rows.push(Row::Text(delta.into())) }
         format!("{}{delta}", self.sep(false))
     }
 
     /// Show that the model is thinking. Thinking isn't stored.
     pub fn thinking(&mut self) -> String { format!("{}🧠", self.sep(true)) }
 
-    /// Add a tool call: a pending client row, or a completed server block
-    pub fn call(&mut self, c: Call) -> String {
-        let row = if c.server { write(&[Part::ToolUse(c.clone())], None) } else { pending(&c) };
-        let shown = format!("{}\n{row}\n", self.sep(false));
-        self.parts.push(Part::ToolUse(c));
-        shown
+    /// Reserve the call's position. Some providers repeat the start while a server call runs.
+    pub fn begin(&mut self, c: Call) -> String {
+        if c.server && self.rows.iter().any(|r| matches!(r, Row::Pending(p) if p.id == c.id)) { return String::new(); }
+        self.has_local_call |= !c.server;
+        self.last_thinking = Some(false);
+        if let Some(t) = &c.text {
+            let block = tool_block(&c, t);
+            self.rows.push(Row::Tool(block.clone()));
+            return format!("\n\n{block}\n\n");
+        }
+        let row = pending(&c);
+        self.rows.push(Row::Pending(c));
+        format!("\n\n{row}\n\n")
     }
 
-    /// Add a client call's result, returning its completed block for the stream
-    pub fn result(&mut self, r: Call) -> String {
-        let seen = self.parts.iter().filter(|p| matches!(p, Part::ToolResult(x) if x.id == r.id)).count();
-        let block = self.parts.iter().filter(|p| matches!(p, Part::ToolUse(c) if c.id == r.id && !c.server)).nth(seen)
-            .map(|p| write(&[p.clone(), Part::ToolResult(r.clone())], None)).unwrap_or_default();
-        self.parts.push(Part::ToolResult(r));
-        if block.is_empty() { block } else { format!("\n\n{block}\n") }
+    /// Fill the first unfinished call with this ID. Server results appear on the final redraw.
+    pub fn complete(&mut self, id: Option<&str>, result: ToolResult) -> String {
+        for row in &mut self.rows {
+            if let Row::Pending(c) = row && c.id.as_deref() == id {
+                c.md = result.md;
+                c.full = result.full;
+                let block = tool_block(c, &result.text);
+                let shown = if c.server { String::new() } else { format!("\n\n{block}\n") };
+                *row = Row::Tool(block);
+                return shown;
+            }
+        }
+        String::new()
     }
 
     /// The reply to store, with its usage block when `usage`. When `note` explains why the turn ended early, the reply so far and the note, without usage.
     pub fn finish(&self, note: Option<&str>, usage: bool) -> String {
-        let Some(note) = note else { return write(&self.parts, usage.then_some(&self.usage)); };
-        let partial = write(&self.parts, None);
-        if partial.is_empty() { note.into() } else { format!("{partial}\n\n{note}") }
+        let mut text = self.rows.iter().filter_map(|r| match r {
+            Row::Text(s) | Row::Tool(s) => Some(s.trim()),
+            Row::Pending(_) => None,
+        }).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+        if let Some(note) = note {
+            if !text.is_empty() { text.push_str("\n\n"); }
+            text.push_str(note);
+        } else if usage { text.push_str(&self.usage.block()); }
+        text
     }
 
     /// Apply one decoded Responses API stream event, returning text to display, any raw thinking delta, a finished client call, or the terminal `response` object.
@@ -310,10 +330,17 @@ impl Reply {
             }
             "response.output_item.done" if item["type"] == "function_call" => {
                 let c = response_call(item, "call_id");
-                out.shown = self.call(c.clone());
+                out.shown = self.begin(c.clone());
                 out.call = Some(c);
             }
-            "response.output_item.done" if item["type"] == "server_tool_call" => out.shown = self.call(Call { server: true, ..response_call(item, "id") }),
+            "response.output_item.added" if item["type"] == "server_tool_call" => {
+                out.shown = self.begin(Call { server: true, ..response_call(item, "id") });
+            }
+            "response.output_item.done" if item["type"] == "server_tool_call" => {
+                self.complete(item["id"].as_str(), ToolResult {
+                    text: item["output"].as_str().unwrap_or_default().into(), md: item["md"] == true, ..Default::default()
+                });
+            }
             "response.completed" | "response.incomplete" => {
                 let r = &ev["response"];
                 self.usage += response_usage(r);
@@ -330,37 +357,16 @@ impl Reply {
     }
 }
 
-/// A turn as a stored reply, then `usage`'s block. Each result is written with its call's arguments, and a server call, which holds its own result, where it happened. A client call without a result is left out.
-pub fn write(parts: &[Part], usage: Option<&Usage>) -> String {
-    let (mut open, mut out): (Vec<&Call>, Vec<String>) = (vec![], vec![]);
-    for p in parts {
-        match p {
-            Part::Text { text } | Part::Refusal { text } => out.push(text.as_deref().unwrap_or_default().trim().into()),
-            Part::ToolUse(c) if c.server => {
-                out.push(tool_block(c, &c.arguments, c.text.as_deref().filter(|t| !t.is_empty()).unwrap_or("Server tool call executed.")))
-            }
-            Part::ToolUse(c) => open.push(c),
-            Part::ToolResult(r) => {
-                let args = open.iter().position(|o| o.id == r.id).map(|i| &open.remove(i).arguments);
-                if r.id.is_some() { out.push(tool_block(r, args.unwrap_or(&Map::new()), r.text.as_deref().unwrap_or_default())) }
-            }
-            Part::Other => {}
-        }
-    }
-    let mut res = out.into_iter().filter(|o| !o.is_empty()).collect::<Vec<_>>().join("\n\n");
-    res.push_str(&usage.map(Usage::block).unwrap_or_default());
-    res
-}
-
 /// A prompt cell's outputs holding `reply`, as aidialog's `prompt_output` makes them: none for an empty reply
 pub fn output(reply: &str) -> Vec<Value> {
     if reply.is_empty() { return vec![]; }
     vec![json!({"output_type": "display_data", "metadata": {}, "data": {"text/markdown": reply}})]
 }
 
-/// The `json {.tool}` block for call `c` with `args` and result `text`, as aidialog's `mk_tr_details` writes it
-fn tool_block(c: &Call, args: &Map<String, Value>, text: &str) -> String {
-    let args: Map<String, Value> = args.iter().map(|(k, v)| {
+/// A completed call as a fenced tool block, as aidialog's `mk_tr_details` writes it
+fn tool_block(c: &Call, text: &str) -> String {
+    let text = if c.server && text.is_empty() { "Server tool call executed." } else { text };
+    let args: Map<String, Value> = c.arguments.iter().map(|(k, v)| {
         (k.clone(), match v { Value::String(s) => limit_text(&trunc_str(s, MX * 5, 10, true)).into(), v => v.clone() })
     }).collect();
     let text = if c.full { text.to_string() } else { trunc_str(text, MX, 10, true) };
@@ -370,7 +376,7 @@ fn tool_block(c: &Call, args: &Map<String, Value>, text: &str) -> String {
     fenced(&serde_json::to_string_pretty(&d).expect("JSON serializes"), TOOL_INFO)
 }
 
-/// The row a client call shows while it runs: a list item with the call and its arguments, each cut to 40 characters, between hourglasses
+/// A pending tool call, with each argument cut to 40 characters
 fn pending(c: &Call) -> String {
     let params: Vec<String> = c.arguments.iter().map(|(k, v)| format!("{k}={}", short(v))).collect();
     let txt = format!("{}({})", c.name, params.join(", "));

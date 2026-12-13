@@ -1,15 +1,10 @@
 "aihist reads saved replies as blocks and chat messages, writes a reply as it streams in, writes the blocks aidialog's writer does, and shows a reply's blocks as Markdown"
 import json
-from aidialog.msg_parts import Msg, Text, Thinking, ToolUse, ToolResult, InputImage, MdStr, FullResponse, msg2dict, hist2fmt
+from aidialog.msg_parts import Msg, Text, Thinking, ToolUse, ToolResult, InputImage, MdStr, FullResponse, hist2fmt
 from aihist import _core, parse_tools, set_result, strip_tools, conv_tools, fmt2hist, reply2chat, Reply, write_reply, fmt_tools
 
 def tool(tid, code, res): return f"```json {{.tool}}\n{json.dumps(dict(id=tid, name='py', args=dict(code=code), result=res))}\n```"
 def blocks(reply): return json.loads(_core.parse_reply(reply))
-
-def flagged(msgs):
-    "The parts of `msgs` as `msg2dict` writes them, including canonical flags and public string markers"
-    return [p | dict(md=p.get('md', False) or isinstance(o.text, MdStr), full=p.get('full', False) or isinstance(o.text, FullResponse))
-        for m in msgs for p,o in zip(msg2dict(m)['content'], m.content)]
 
 def test_saved_replies():
     reply = f"Let me check.\n\n{tool('t1', 'w=1', '1')}\n\n{tool('t2', 'h=2', '2')}\n\nIt is 1 by 2.\n\n```json {{.usage}}\n{{}}\n```"
@@ -35,16 +30,15 @@ def test_saved_replies():
 def test_writers_agree():
     "aihist's writer, which rustygate uses, writes the blocks aidialog's `hist2fmt` writes: a long result cut the same way, and a call without a result left out"
     turn = [Msg('assistant', [Text('Let me measure.'), ToolUse(id='t1', name='py', arguments=dict(code='w = 1'))]),
-            Msg('tool', [ToolResult(id='t1', name='py', text='1 ' * 3500)]),
-            Msg('assistant', [ToolUse(id='s1', name='web_search', arguments=dict(query='dot size'), server=True, text=MdStr('Dots: https://example.com')),
-                              Text('It is 1 wide.'), ToolUse(id='t2', name='show', arguments=dict(path='a`b.png', scale=0.5))]),
-            Msg('tool', [ToolResult(id='t2', name='show', text='full ' * 1200, md=True, full=True)]),
-            Msg('assistant', [ToolUse(id='t3', name='py', arguments=dict(code='2'))])]
-    ours = _core.write_reply(json.dumps(flagged(turn)), json.dumps(dict(model='m', prompt_tokens=90, completion_tokens=10, total_tokens=100, cost=0.0123)))
-    assert blocks(ours) == blocks(hist2fmt(turn, mx=5000)) == blocks(write_reply(turn))
+        Msg('tool', [ToolResult(id='t1', name='py', text='1 ' * 3500)]),
+        Msg('assistant', [ToolUse(id='s1', name='web_search', arguments=dict(query='dot size'), server=True, text=MdStr('Dots: https://example.com')),
+            Text('It is 1 wide.'), ToolUse(id='t2', name='show', arguments=dict(path='a`b.png', scale=0.5))]),
+        Msg('tool', [ToolResult(id='t2', name='show', text='full ' * 1200, md=True, full=True)]),
+        Msg('assistant', [ToolUse(id='t3', name='py', arguments=dict(code='2'))])]
+    ours = write_reply(turn)
+    assert blocks(ours) == blocks(hist2fmt(turn, mx=5000))
     full = next(b['tool'] for b in blocks(ours) if b.get('tool', {}).get('id') == 't2')
     assert full['md'] and full['result'] == 'full ' * 1200
-    assert '```json {.usage}' in ours and '"cost":0.0123' in ours
     hist = [p for m in fmt2hist(ours) for p in m.content]
     assert all(not p.server for p in hist if isinstance(p, (ToolUse, ToolResult)))
     assert [(p.id, p.arguments) for p in hist if isinstance(p, ToolUse)] == [('t1', dict(code='w = 1')), ('s1', dict(query='dot size')), ('t2', dict(path='a`b.png', scale=0.5))]
