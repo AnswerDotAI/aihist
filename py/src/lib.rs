@@ -142,7 +142,7 @@ fn count_tokens(text: &str) -> u64 { tokens::count(text) }
 #[pyfunction]
 fn image_parts(outputs: &str, caps_: &str) -> PyResult<String> {
     let outs: Vec<Value> = de(outputs)?;
-    let r = output::render(output::stored(&outs), false, false);
+    let r = output::render(output::stored(&outs), output::RenderMode::Call);
     Ok(ser(output::image_parts(&r.images, &caps(caps_)?)))
 }
 
