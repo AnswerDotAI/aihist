@@ -22,6 +22,8 @@ The root package is a pure Rust crate, published to crates.io. Rust users who de
 - `tokens`: approximate token counts
 - `reply`: reading, writing and formatting saved replies (`fmt_tools`, `tool_md`, `usage_md`)
 
+`output::render` distinguishes `RenderMode::Code` (cell and tool executions), `Call` (named tool calls) and `Mcp` (Jupygate's MCP endpoint). Only MCP encloses the text of individual `metadata.full` outputs in `𝍁…𝍁`. Notebook tools keep the text and the result's `full` flag separate.
+
 The Python extension is the `py` package. It depends on the root crate, is never published, and maturin builds it through `[tool.maturin].manifest-path`. Its functions take and return JSON as strings. The `aihist` Python package in `python/` converts aidialog objects to that JSON and back, in `aihist.reply` and `aihist.hist`. `tests/*.py` tests the Python API, and `cargo test` runs the crate's unit tests.
 
 I/O bindings release the GIL and use one lazily initialized Tokio runtime with one worker and one HTTP client. Rust hosts supply their own client and runtime. Model input fits original cell indices before loading the retained history's media. Full transcript grouping retains complete call IDs; only `input::build` applies the existing model-input 64-character normalization.

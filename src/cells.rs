@@ -70,7 +70,7 @@ pub fn msg(cell: &Value) -> Msg {
     let outs = cell["outputs"].as_array().map(Vec::as_slice).unwrap_or_default();
     let typ = kind(cell);
     if !is_prompt(cell) {
-        let out = if typ != "code" { String::new() } else { output::render(output::stored(outs), false, true).text };
+        let out = if typ != "code" { String::new() } else { output::render(output::stored(outs), output::RenderMode::Code).text };
         return Msg { typ, content: src, out };
     }
     let out = outs.iter().find_map(|o| o.get("data")?.get("text/markdown")).map(text_str).unwrap_or_default();

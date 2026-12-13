@@ -80,8 +80,13 @@ pub struct Rendered {
 /// A cell's stored outputs for `render`: each output's type and fields
 pub fn stored(outs: &[Value]) -> impl Iterator<Item = (&str, &Value)> { outs.iter().map(|o| (o["output_type"].as_str().unwrap_or_default(), o)) }
 
-/// The text and images in `outs`, each output's type and fields. Each stream shows as a terminal shows it. With `cap`, over-long traceback lines are cut, for a person's terminal. With `code`, the outputs come from running code, and an `execute_result` whose only data is the repr of a Python `str` shows the string itself. A kernel's `call` result already holds a string's text. One output of plain text or Markdown is the text alone; several outputs, or one of another type, are each tagged with their kind and MIME type.
-pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, cap: bool, code: bool) -> Rendered {
+/// A kernel call returns a string as text. Code and MCP executions can return its Python repr instead.
+#[derive(PartialEq)]
+pub enum RenderMode { Mcp, Code, Call }
+
+/// Render kernel outputs as text and images. A single plain or Markdown result stands alone; otherwise tag each output with its kind and MIME type.
+/// Code and MCP unwrap a Python string repr. Only MCP caps traceback lines and wraps each full output in `𝍁…𝍁`.
+pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, mode: RenderMode) -> Rendered {
     let mut texts: Vec<(String, Option<&'static str>, String)> = vec![];
     let (mut images, mut full) = (vec![], false);
     for (typ, o) in outs {
@@ -92,18 +97,21 @@ pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, cap: bool, c
                 if let Some((last, None, body)) = texts.last_mut() && last == &tag { body.push_str(&text) } else { texts.push((tag, None, text)) }
             }
             "error" => {
-                let text = o["traceback"].as_array().map(|v| traceback(v, cap)).filter(|s| !s.is_empty())
+                let text = o["traceback"].as_array().map(|v| traceback(v, mode == RenderMode::Mcp)).filter(|s| !s.is_empty())
                     .unwrap_or_else(|| format!("{}: {}", text_str(&o["ename"]), text_str(&o["evalue"])));
                 texts.push(("error".into(), None, text));
             }
             "display_data" | "execute_result" => {
-                full |= o["metadata"]["full"] == true;
+                let marked = o["metadata"]["full"] == true;
+                full |= marked;
                 let data = o["data"].as_object();
                 if let Some((mime, value)) = data.and_then(|d| first_mime(d, &TEXT_MIMES)) {
                     let s = text_str(value);
-                    let s =
-                        if code && typ == "execute_result" && mime == "text/plain" && data.is_some_and(|d| d.len() == 1) { py_str(&s).unwrap_or(s) } else { s };
-                    texts.push((typ.into(), Some(mime), strip_ansi(&s)));
+                    let unquote = mode != RenderMode::Call && typ == "execute_result" && mime == "text/plain" && data.is_some_and(|d| d.len() == 1);
+                    let s = if unquote { py_str(&s).unwrap_or(s) } else { s };
+                    let s = strip_ansi(&s);
+                    let s = if marked && mode == RenderMode::Mcp && !s.is_empty() { format!("𝍁{s}𝍁") } else { s };
+                    texts.push((typ.into(), Some(mime), s));
                 }
                 if let Some((mime, value)) = data.and_then(|d| first_mime(d, &IMG_MIMES)) { images.push((mime, text_str(value))) }
             }
@@ -122,7 +130,11 @@ pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, cap: bool, c
             format!("<{tag}{attr}>\n{}\n</{tag}>", body.trim_end_matches('\n'))
         }).collect::<Vec<_>>().join("\n")
     };
-    Rendered { text: keep_ends(text, 0, TEXT_MAX), images, full, md }
+    let clipped = text.len() > TEXT_MAX;
+    let mut text = keep_ends(text, 0, TEXT_MAX);
+    // A cut inside a marked result leaves the closing marker in the retained tail.
+    if clipped && mode == RenderMode::Mcp && full && text.matches('𝍁').count() % 2 == 1 { text.insert(0, '𝍁'); }
+    Rendered { text, images, full, md }
 }
 
 /// The string that `s`, the repr of a Python `str`, shows; `None` when `s` is anything else
@@ -188,11 +200,11 @@ pub fn merge(text: String, mut parts: Vec<Value>, full: bool, md: bool) -> ToolR
     ToolResult { output: parts.into(), text, full, md: false }
 }
 
-/// The result of a tool call from its outputs, each output's type and fields. An output whose data has `TOOL_RESPONSE_MIME` gives its Responses content parts unchanged and in order. The other outputs give the images a model with `caps` can read, shrunk to fit, then the text. `code` is `render`'s flag: true when the tool ran code, false for a kernel's `call`.
+/// The result of a tool call from its outputs, each output's type and fields. An output whose data has `TOOL_RESPONSE_MIME` gives its Responses content parts unchanged and in order. The other outputs give the images a model with `caps` can read, shrunk to fit, then the text. `code` is true when the tool ran code, false for a kernel's `call`.
 #[cfg(feature = "full")]
 pub fn tool_result<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, caps: &Caps, code: bool) -> ToolResult {
     let (given, rest): (Vec<_>, Vec<_>) = outs.partition(|(_, o)| o["data"][TOOL_RESPONSE_MIME].is_array());
-    let Rendered { text, images, full, md } = render(rest.into_iter(), false, code);
+    let Rendered { text, images, full, md } = render(rest.into_iter(), if code { RenderMode::Code } else { RenderMode::Call });
     let mut parts = image_parts(&images, caps);
     parts.extend(given.iter().flat_map(|(_, o)| o["data"][TOOL_RESPONSE_MIME].as_array().into_iter().flatten().cloned()));
     merge(text, parts, full, md)
