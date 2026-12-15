@@ -178,11 +178,7 @@ pub enum Part { Text { text: String }, ToolUse(Call), ToolResult(Call) }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Call {
-    pub id: Option<String>,
-    pub name: String,
-    pub arguments: Map<String, Value>,
-    pub server: bool,
-    pub text: Option<String>,
+    pub id: Option<String>, pub name: String, pub arguments: Map<String, Value>, pub server: bool, pub text: Option<String>,
     /// The result is Markdown, as aidialog's `MdStr` marks it
     pub md: bool,
     /// Bypass saved-history shortening, not the tool-text ceiling
@@ -193,15 +189,8 @@ pub struct Call {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Usage {
-    pub model: String,
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
-    pub total_tokens: u64,
-    pub cached_tokens: u64,
-    pub cache_creation_tokens: u64,
-    pub reasoning_tokens: u64,
-    pub web_search_requests: u64,
-    pub cost: f64,
+    pub model: String, pub prompt_tokens: u64, pub completion_tokens: u64, pub total_tokens: u64, pub cached_tokens: u64, pub cache_creation_tokens: u64,
+    pub reasoning_tokens: u64, pub web_search_requests: u64, pub cost: f64,
     /// The user's balance after the latest response, which the stored block leaves out
     #[serde(skip)] pub balance: Option<f64>,
 }
@@ -307,8 +296,7 @@ impl Reply {
     /// The reply to store, with its usage block when `usage`. When `note` explains why the turn ended early, the reply so far and the note, without usage.
     pub fn finish(&self, note: Option<&str>, usage: bool) -> String {
         let mut text = self.rows.iter().filter_map(|r| match r {
-            Row::Text(s) | Row::Tool(s) => Some(s.trim()),
-            Row::Pending(_) => None,
+            Row::Text(s) | Row::Tool(s) => Some(s.trim()), Row::Pending(_) => None
         }).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
         if let Some(note) = note {
             if !text.is_empty() { text.push_str("\n\n"); }
@@ -337,9 +325,8 @@ impl Reply {
                 out.shown = self.begin(Call { server: true, ..response_call(item, "id") });
             }
             "response.output_item.done" if item["type"] == "server_tool_call" => {
-                self.complete(item["id"].as_str(), ToolResult {
-                    text: item["output"].as_str().unwrap_or_default().into(), md: item["md"] == true, ..Default::default()
-                });
+                self.complete(
+                    item["id"].as_str(), ToolResult { text: item["output"].as_str().unwrap_or_default().into(), md: item["md"] == true, ..Default::default() });
             }
             "response.completed" | "response.incomplete" => {
                 let r = &ev["response"];
@@ -463,10 +450,10 @@ pub fn tool_md(d: &Value) -> String {
     };
     let name = d.get("name").and_then(Value::as_str).unwrap_or("None");
     let label = code_span(&format!("{name}({params}){tail}"));
-    let code_arg = match name { "py" | "python" => Some("code"), "bash" => Some("cmd"), _ => None };
-    let code = code_arg.and_then(|k| args.and_then(|m| m.get(k))).filter(|v| !v.is_null());
+    let code_arg = match name { "py" | "python" => Some(("code", name)), "exec" => Some(("code", "")), "bash" => Some(("cmd", "bash")), _ => None };
+    let code = code_arg.and_then(|(k, lang)| args.and_then(|m| m.get(k)).filter(|v| !v.is_null()).map(|v| (v, lang)));
     let res_text = res.filter(|v| !v.is_null()).map(val_str).filter(|s| !s.trim().is_empty());
-    let mut body = if let Some(c) = code { format!("Code:\n{}", fenced(&val_str(c), name)) } else {
+    let mut body = if let Some((c, lang)) = code { format!("Code:\n{}", fenced(&val_str(c), lang)) } else {
         let pretty = serde_json::to_string_pretty(&args.cloned().map(Value::Object).unwrap_or_else(|| Value::Object(Map::new()))).unwrap_or_default();
         format!("Args:\n{}", fenced(&pretty, "json"))
     };
