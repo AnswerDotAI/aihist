@@ -92,7 +92,8 @@ def test_reply_display():
     assert 'Code:\n```py\n1+1\n```' in disp and 'Output:' in disp
     # An unfinished Markdown example in a tool result stays inside the output fence.
     other = fmt_tools('````json {.tool}\n{"id": "t3", "name": "exec", "args": {"code": "]help ⌷"}, "result": "```bpl\\nx←10…", "md": true}\n````')
-    assert '```json\n{\n  "code": "]help ⌷"\n}\n```' in other and 'Output:\n\n````\n```bpl\nx←10…\n````' in other
+    assert 'Code:\n```\n]help ⌷\n```' in other and 'Output:\n\n````\n```bpl\nx←10…\n````' in other
+    assert 'Args:\n```json\n{\n  "x": 1\n}\n```' in fmt_tools('```json {.tool}\n{"id": "t4", "name": "lookup", "args": {"x": 1}, "result": "ok"}\n```')
     assert '## $0.0123' in fmt_tools('```json {.usage}\n{"model": "m", "total_tokens": 150, "cost": 0.0123}\n```')
     # The display form has no blocks left, so formatting it again changes nothing. The div's fence is longer than any colon run inside it.
     bad = '```json {.tool}\nnot json\n```'
