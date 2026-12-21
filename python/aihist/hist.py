@@ -18,7 +18,8 @@ assert '3 km' in dlg2md(dlg)
 
 import ast, base64, binascii, hashlib, json, re
 from ast import literal_eval
-from fastcore.utils import first, listify, loop_first, rtoken_hex
+from collections import Counter
+from fastcore.utils import first, listify, rtoken_hex
 from aidialog.dialog import Dialog, Attachment, code_output, sprompt, scode, snote
 from aidialog.ipynb import get_ipynb, msgs2ipynb
 from aidialog.msg_parts import Msg, Text, ToolUse, ToolResult, data_url, hist2fmt, mk_content, mk_part, resp_part
@@ -62,10 +63,8 @@ def _vars(aim_info, recs):
     parts, _ = json.loads(_core.vars(json.dumps(recs or {}, default=str), _caps(aim_info)))
     return _content(parts)
 
-def _cell(m):
-    "A temporary notebook and its cell as JSON for `_core`"
-    nb = msgs2ipynb([m])
-    return json.dumps(nb), json.dumps(nb['cells'][0])
+def _cell(m): return json.dumps(m.to_cell())
+def _path(m): return getattr(m.dlg, 'path_', None)
 
 def _dotted_name(s): return bool(s) and all(p.isidentifier() for p in s.split('.'))
 
@@ -77,23 +76,6 @@ def _parse_call(src):
     name = ast.unparse(call.func)
     if not _dotted_name(name): return None
     return name, {kw.arg: literal_eval(kw.value) for kw in call.keywords}
-
-def _explode(a, t):
-    "One call/result pair per tool use in a batched assistant/tool pair"
-    tus = [p for p in a.content if isinstance(p, ToolUse)]
-    if len(tus) < 2: return [a, t]
-    pre, trs = [p for p in a.content if not isinstance(p, ToolUse)], {p.id: p for p in t.content}
-    res = []
-    for is_first, tu in loop_first(tus): res += [Msg(role='assistant', content=(pre if is_first else []) + [tu]), Msg(role='tool', content=[trs[tu.id]])]
-    return res
-
-def _seq_tools(msgs):
-    "Explode batched tool calls into strict call/result alternation"
-    out = []
-    for m in msgs:
-        if m.role == 'tool' and out and out[-1].role == 'assistant': out += _explode(out.pop(), m)
-        else: out.append(m)
-    return out
 
 def _msg2tr(m):
     "Tool-result `Part` recovered from code message `m`, whose source is the literal call"
@@ -144,10 +126,14 @@ def dlg2hist(
     plain: bool = False, # Render prompts as bare content without the serving envelope?
 ) -> list: # Alternating `[user_parts, reply_str, ...]` turns
     "Convert `dlg` into alternating user parts and saved reply strings."
-    msgs = [m for m in (dlg.messages if isinstance(dlg, Dialog) else dlg) if is_shown(m)]
-    if not msgs or msgs[-1].msg_type != sprompt: raise ValueError("dlg2hist requires the messages to end with a prompt")
-    entries = [dict(parts=cell_media(m, aim_info) + [dict(type='input_text', text=m.content)], reply=cell_reply(m))
-        if plain and m.msg_type == sprompt else cell_turn(m, aim_info) for m in msgs]
+    msgs = dlg.messages if isinstance(dlg, Dialog) else dlg
+    cells = [(m, c) for m in msgs if _core.shown(c:=_cell(m))]
+    if not cells or cells[-1][0].msg_type != sprompt: raise ValueError("dlg2hist requires the messages to end with a prompt")
+    caps, entries = _caps(aim_info), []
+    for m, cell in cells:
+        turn = json.loads(_core.cell_turn(cell, caps, _path(m)))
+        if plain and m.msg_type == sprompt: turn['parts'][-1]['text'] = m.content
+        entries.append(turn)
     grouped = json.loads(_core.group_turns(json.dumps(entries)))
     return [t for e in grouped for t in (_content(e['parts']), e['reply'])]
 
@@ -168,8 +154,8 @@ def dlg2chat(
     for i, t in enumerate(dlg2hist(dlg, aim_info, plain=plain)):
         if i % 2 == 0: msgs.append(Msg('user', [mk_content(o) for o in t]))
         else: msgs += reply2chat(t)
-    ids = [p.id for m in msgs for p in m.content if isinstance(p, ToolUse)]
-    if dups := {i for i in ids if ids.count(i) > 1}: raise ValueError(f"duplicate tool call id(s): {', '.join(sorted(dups))}")
+    ids = Counter(p.id for m in msgs for p in m.content if isinstance(p, ToolUse))
+    if dups := [i for i,n in ids.items() if n>1]: raise ValueError(f"duplicate tool call id(s): {', '.join(sorted(dups))}")
     return msgs
 
 
@@ -207,7 +193,18 @@ def chat2dlg(
 
 def reply2chat(outp: str) -> list[Msg]:
     "Parse stored reply `outp` into canonical chat `Msg` objects in strict call/result alternation."
-    return _seq_tools(fmt2hist(outp))
+    out = []
+    for m in fmt2hist(outp):
+        if m.role!='tool' or len(m.content)==1:
+            out.append(m)
+            continue
+        # The parser puts the calls last, in result order. IDs can repeat.
+        parts, n = out.pop().content, len(m.content)
+        prefix = parts[:-n]
+        for call,result in zip(parts[-n:], m.content):
+            out.extend((Msg('assistant', prefix+[call]), Msg('tool', [result])))
+            prefix = []
+    return out
 
 
 def reply2dlg(pmsg) -> Dialog:
@@ -215,7 +212,7 @@ def reply2dlg(pmsg) -> Dialog:
     sub = Dialog(name=pmsg.id)
     sub.msg_cls = type(pmsg)
     msgs = fmt2hist(pmsg.ai_res)
-    trs = {p.id: p for m in msgs if m.role == 'tool' for p in m.content}
+    trs = (p for m in msgs if m.role == 'tool' for p in m.content)
     for m in msgs:
         if m.role == 'tool': continue
         for p in m.content:
@@ -223,7 +220,7 @@ def reply2dlg(pmsg) -> Dialog:
                 if not _dotted_name(p.name): raise ValueError(f"not a dotted Python identifier: {p.name}")
                 if bad := first(k for k in p.arguments if not k.isidentifier()): raise ValueError(f"not a Python identifier: {bad}")
                 args = ', '.join(f'{k}={v!r}' for k, v in p.arguments.items())
-                sub.mk_message(f"{p.name}({args})", output=code_output(trs[p.id].text), meta=dict(tool_id=p.id))
+                sub.mk_message(f"{p.name}({args})", output=code_output(next(trs).text), meta=dict(tool_id=p.id))
             elif isinstance(p, Text) and p.text: sub.mk_message(p.text, msg_type=snote)
     return sub
 
@@ -262,7 +259,7 @@ def msg2md(
 
 def msg2text(m, part: str = 'input') -> str:
     "Extract `'input'` source or plain-text `'output'` for copying one message part."
-    return _core.msg2text(json.dumps(msgs2ipynb([m])['cells'][0]), part)
+    return _core.msg2text(_cell(m), part)
 
 
 def msgs2py(
@@ -281,27 +278,27 @@ Convert individual messages and cell outputs into the XML and media parts that a
 
 def cell_turn(m, aim_info: dict = None) -> dict:
     "Return canonical model parts and normalized saved reply for one message without fitting or shortening call IDs."
-    return json.loads(_core.cell_turn(*_cell(m), _caps(aim_info), getattr(m.dlg, 'path_', None) or ''))
+    return json.loads(_core.cell_turn(_cell(m), _caps(aim_info), _path(m)))
 
 
 def cell_media(m, aim_info: dict = None) -> list[dict]:
     "Return canonical Responses media parts for one message."
-    return json.loads(_core.cell_media(*_cell(m), _caps(aim_info), getattr(m.dlg, 'path_', None) or ''))
+    return json.loads(_core.cell_media(_cell(m), _caps(aim_info), _path(m)))
 
 
 def cell_reply(m) -> str | None:
     "Return a prompt message's normalized saved reply, or `None` for other message types."
-    return _core.cell_reply(_cell(m)[1])
+    return _core.cell_reply(_cell(m))
 
 
 def hist_xml(m) -> str:
     "Render message `m` as the XML string a model reads."
-    return _core.cell_xml(json.dumps(msgs2ipynb([m])['cells'][0]))
+    return _core.cell_xml(_cell(m))
 
 
 def to_parts(m, aim_info: dict = None) -> list:
     "Convert message `m` to history parts: its media followed by its XML."
-    return _content(json.loads(_core.cell_parts(*_cell(m), _caps(aim_info), getattr(m.dlg, 'path_', None) or '')))
+    return _content(cell_turn(m, aim_info)['parts'])
 
 
 def to_media(m, aim_info: dict = None) -> list:
@@ -427,7 +424,7 @@ def tool_call(m) -> dict | None:
 
 def is_shown(m) -> bool:
     "Return whether dialog context includes message `m` (apart from an explicitly addressed prompt)."
-    return _core.shown(_cell(m)[1])
+    return _core.shown(_cell(m))
 
 
 def is_nameerr(r) -> bool:

@@ -26,39 +26,27 @@ fn build(py: Python<'_>, prompt: &str, media_path: Option<PathBuf>) -> PyResult<
     })
 }
 
-/// Cell `cell` of notebook `nb` as a model reads it: its media, then its XML
-#[pyfunction]
-#[pyo3(signature = (nb, cell, caps_, media_path=None))]
-fn cell_parts(py: Python<'_>, nb: &str, cell: &str, caps_: &str, media_path: Option<PathBuf>) -> PyResult<String> {
-    let (nb, cell, caps): (Value, Value, Caps) = (de(nb)?, de(cell)?, caps(caps_)?);
-    let path = media_path.unwrap_or_default();
-    Ok(py.detach(move || {
-        let ctx = media::Context { http: &HTTP, root: None, path: &path };
-        ser(RUNTIME.block_on(cells::parts(&nb, &cell, &caps, &ctx)))
-    }))
-}
-
 /// The media cell `cell` shows a model: referenced attachments, marked links, then code output images
 #[pyfunction]
-#[pyo3(signature = (nb, cell, caps_, media_path=None))]
-fn cell_media(py: Python<'_>, nb: &str, cell: &str, caps_: &str, media_path: Option<PathBuf>) -> PyResult<String> {
-    let (nb, cell, caps): (Value, Value, Caps) = (de(nb)?, de(cell)?, caps(caps_)?);
+#[pyo3(signature = (cell, caps_, media_path=None))]
+fn cell_media(py: Python<'_>, cell: &str, caps_: &str, media_path: Option<PathBuf>) -> PyResult<String> {
+    let (cell, caps) = (de(cell)?, caps(caps_)?);
     let path = media_path.unwrap_or_default();
     Ok(py.detach(move || {
         let ctx = media::Context { http: &HTTP, root: None, path: &path };
-        ser(RUNTIME.block_on(cells::media(&nb, &cell, &caps, &ctx)))
+        ser(RUNTIME.block_on(cells::media(&Value::Null, &cell, &caps, &ctx)))
     }))
 }
 
 /// A cell's model parts and normalized saved reply.
 #[pyfunction]
-#[pyo3(signature = (nb, cell, caps_, media_path=None))]
-fn cell_turn(py: Python<'_>, nb: &str, cell: &str, caps_: &str, media_path: Option<PathBuf>) -> PyResult<String> {
-    let (nb, cell, caps): (Value, Value, Caps) = (de(nb)?, de(cell)?, caps(caps_)?);
+#[pyo3(signature = (cell, caps_, media_path=None))]
+fn cell_turn(py: Python<'_>, cell: &str, caps_: &str, media_path: Option<PathBuf>) -> PyResult<String> {
+    let (cell, caps) = (de(cell)?, caps(caps_)?);
     let path = media_path.unwrap_or_default();
     Ok(py.detach(move || {
         let ctx = media::Context { http: &HTTP, root: None, path: &path };
-        ser(RUNTIME.block_on(input::turn(&nb, &cell, &caps, &ctx)))
+        ser(RUNTIME.block_on(input::turn(&Value::Null, &cell, &caps, &ctx)))
     }))
 }
 
@@ -251,7 +239,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("USAGE_INFO", reply::USAGE_INFO)?;
     m.add_class::<Reply>()?;
     m.add_function(wrap_pyfunction!(build, m)?)?;
-    m.add_function(wrap_pyfunction!(cell_parts, m)?)?;
     m.add_function(wrap_pyfunction!(cell_media, m)?)?;
     m.add_function(wrap_pyfunction!(cell_turn, m)?)?;
     m.add_function(wrap_pyfunction!(group_turns, m)?)?;
