@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from aidialog.dialog import Dialog, Message, Attachment, prompt_output, code_output, displayobj
 from aidialog.msg_parts import Msg, Text, ToolUse, ToolResult, hist2fmt
-from aihist import (build, dlg2hist, dlg2chat, chat2dlg, reply2dlg, dlg2reply, tool_call, hist_xml, to_parts, to_media, media_item, resize_img,
+from aihist import (build, dlg2hist, dlg2chat, chat2dlg, reply2chat, reply2dlg, dlg2reply, tool_call, hist_xml, to_parts, to_media, media_item, resize_img,
     pdf_pages, output_parts, merge_media, vars_hist, is_nameerr, get_exprs, get_refs, references, cell_turn, _core, task_tags, warning_tag, msg2md, dlg2md,
     msg2text, msgs2py)
 
@@ -60,6 +60,9 @@ def test_chats_and_dialogs():
     # Duplicate and truncation-colliding call IDs are deduplicated in FIFO order within 64 chars in model input.
     dup = Dialog(name='dup')
     dup.mk_message('Run.', msg_type='prompt', output=f"{tool('c1', 'a', '1')}\n\n{tool('c1', 'b', '2')}\n\n{tool(tid+'a', 'c', '3')}\n\n{tool(tid+'b', 'd', '4')}")
+    reply = dup.messages[0].ai_res
+    assert [m.content[0].text for m in reply2chat(reply) if m.role=='tool'] == ['1','2','3','4']
+    assert [msg2text(m, 'output') for m in reply2dlg(dup.messages[0]).messages if m.msg_type=='code'] == ['1','2','3','4']
     dtgt = dup.mk_message('Next.', msg_type='prompt')
     built = build(dup, dtgt.id)
     fcs = [i['call_id'] for i in built if i['type']=='function_call']
