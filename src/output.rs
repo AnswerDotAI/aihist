@@ -183,6 +183,9 @@ pub struct ToolResult {
     pub md: bool,
 }
 
+#[cfg(feature = "full")]
+impl From<String> for ToolResult { fn from(text: String) -> Self { Self { output: text.clone().into(), text, ..Self::default() } } }
+
 /// Model-input parts for `images`, each a MIME type and its base64 data: an image's `<media>` tag and the image, or a `<media-unavailable>` note when a model with `caps` can't read it
 #[cfg(feature = "full")]
 pub fn image_parts(images: &[(&str, String)], caps: &Caps) -> Vec<Value> { images.iter().flat_map(|(mime, b64)| media::output_item(mime, b64, caps)).collect() }
@@ -193,7 +196,7 @@ pub fn merge(text: String, mut parts: Vec<Value>, full: bool, md: bool) -> ToolR
     if !parts.iter().any(|p| p["type"] != "input_text") {
         let notes = parts.iter().filter_map(|p| p["text"].as_str().map(String::from));
         let text = std::iter::once(text).chain(notes).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
-        return ToolResult { output: text.clone().into(), text, full, md };
+        return ToolResult { full, md, ..text.into() };
     }
     if !text.is_empty() { parts.push(media::text(text)) }
     let text = parts.iter().map(media::ctext).collect::<Vec<_>>().join("\n");

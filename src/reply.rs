@@ -174,7 +174,7 @@ fn limit_text(text: &str) -> String { crate::output::keep_ends(text.into(), 0, c
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Part { Text { text: String }, ToolUse(Call), ToolResult(Call) }
 
-/// A tool call or its result. A server call carries its result in `text`.
+/// A tool call or its result. A server call carries its result in `text`, and a call whose arguments aren't a JSON object carries its error there.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Call {
@@ -227,14 +227,13 @@ const FILTERED: &str = "AI server provider content filter was applied to this re
 #[derive(Debug, Default)]
 pub struct Event<'a> { pub shown: String, pub thinking: Option<&'a str>, pub call: Option<Call>, pub response: Option<&'a Value> }
 
-fn response_call(item: &Value, server: bool) -> Result<Call, String> {
+fn response_call(item: &Value, server: bool) -> Call {
     let id = item[if server { "id" } else { "call_id" }].as_str().map(String::from);
     let name = item["name"].as_str().unwrap_or_default();
-    let arguments = match item["arguments"].as_str().and_then(|s| serde_json::from_str(s).ok()) {
-        Some(args) => args, None if server => Map::new(),
-        None => return Err(format!("Invalid arguments for {name}: expected a JSON object"))
+    let (arguments, text) = match serde_json::from_str(item["arguments"].as_str().unwrap_or_default()) {
+        Ok(args) => (args, None), Err(_) if server => (Map::new(), None), Err(e) => (Map::new(), Some(format!("Invalid arguments for {name}: {e}")))
     };
-    Ok(Call { id, name: name.into(), arguments, server, ..Default::default() })
+    Call { id, name: name.into(), arguments, server, text, ..Default::default() }
 }
 
 fn response_usage(r: &Value) -> Usage {
@@ -322,13 +321,11 @@ impl Reply {
                 out.shown = self.thinking();
             }
             "response.output_item.done" if item["type"] == "function_call" => {
-                let c = response_call(item, false)?;
+                let c = response_call(item, false);
                 out.shown = self.begin(c.clone());
                 out.call = Some(c);
             }
-            "response.output_item.added" if item["type"] == "server_tool_call" => {
-                out.shown = self.begin(response_call(item, true)?);
-            }
+            "response.output_item.added" if item["type"] == "server_tool_call" => { out.shown = self.begin(response_call(item, true)); }
             "response.output_item.done" if item["type"] == "server_tool_call" => {
                 self.complete(
                     item["id"].as_str(), ToolResult { text: item["output"].as_str().unwrap_or_default().into(), md: item["md"] == true, ..Default::default() });
@@ -371,17 +368,11 @@ fn tool_block(c: &Call, text: &str) -> String {
 /// A pending tool call, with each argument cut to 40 characters
 fn pending(c: &Call) -> String {
     let params: Vec<String> = c.arguments.iter().map(|(k, v)| format!("{k}={}", short(v))).collect();
-    let txt = format!("{}({})", c.name, params.join(", "));
-    let ticks = fence(&txt, 1);
-    let pad = if txt.contains('`') { " " } else { "" };
-    format!("- ⏳ {ticks}{pad}{txt}{pad}{ticks} ⏳")
+    format!("- ⏳ {} ⏳", code_span(&format!("{}({})", c.name, params.join(", "))))
 }
 
 /// An argument as a pending row shows it: a string's text or the JSON of anything else, cut to 40 characters, as a JSON string
-fn short(v: &Value) -> String {
-    let s = match v { Value::String(s) => s.clone(), v => v.to_string() }.replace('`', "\\`");
-    Value::String(trunc_str(&s, 40, 0, false)).to_string()
-}
+fn short(v: &Value) -> String { let s = val_str(v).replace('`', "\\`"); Value::String(trunc_str(&s, 40, 0, false)).to_string() }
 
 /// `s` cut as aidialog's `trunc_str` cuts it. Trailing whitespace and any `𝍁` markers around `s` go, and with `tag` a marked string is never cut. A string over `mx` characters keeps characters `skip` to `mx - skip`, a final word over 150 characters keeps 5, and ellipses mark the cut: after it, and before it too when `skip` is set. With `tag`, the result goes inside a `<TRUNCATED>` tag.
 fn trunc_str(s: &str, mx: usize, skip: usize, tag: bool) -> String {
@@ -403,8 +394,6 @@ fn fence_ch(text: &str, min: usize, ch: char) -> String {
     s
 }
 
-fn fence(text: &str, min: usize) -> String { fence_ch(text, min, '`') }
-
 /// `text` in a fence of at least three `ch` characters, as fastcore's `fenced` writes it
 pub(crate) fn fenced_ch(text: &str, info: &str, ch: char) -> String {
     let fence = fence_ch(text, 3, ch);
@@ -417,7 +406,7 @@ fn fenced(text: &str, info: &str) -> String { fenced_ch(text, info, '`') }
 static NL_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n(?:\s*\n)*").expect("valid regex"));
 
 fn fmt_param(v: &Value) -> String {
-    let raw = match v { Value::String(s) => s.clone(), other => other.to_string() };
+    let raw = val_str(v);
     let collapsed = NL_RUN.replace_all(&raw, "¶");
     let mut cs = collapsed.chars();
     let head: String = cs.by_ref().take(40).collect();
