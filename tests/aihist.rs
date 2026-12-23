@@ -135,8 +135,9 @@ fn apply_event_updates_reply_and_usage() {
     assert_eq!((s.thinking, s.shown.as_str()), (Some("plan"), "🧠"));
     assert_eq!(r.apply_event(&json!({"type": "response.output_text.delta", "delta": "hi"})).unwrap().shown, "\n\nhi");
     let call = |args: &str| json!({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "c1", "name": "exec", "arguments": args}});
-    for args in ["{", "[]"] { assert!(r.apply_event(&call(args)).is_err()); }
-    assert!(!r.has_local_call);
+    let ev = call("[]");
+    let bad = r.apply_event(&ev).unwrap();
+    assert_eq!((bad.shown.contains("json {.tool}"), bad.call.unwrap().text.is_some()), (true, true));
     let c = r.apply_event(&call(r#"{"code":"1+1"}"#)).unwrap().call.unwrap();
     assert_eq!((c.id.as_deref(), c.name.as_str(), c.arguments["code"].as_str()), (Some("c1"), "exec", Some("1+1")));
     let item = json!({"type": "server_tool_call", "id": "s1", "name": "search", "arguments": "{}"});
@@ -146,7 +147,9 @@ fn apply_event_updates_reply_and_usage() {
     assert!(r.apply_event(&ev).unwrap().call.is_none());
     let saved = r.finish(None, false);
     use aihist::reply::Block::{Text, Tool};
-    assert!(matches!(&aihist::reply::parse(&saved)[..], [Text(_), Tool(t), Text(s)] if t.server && t.result == "ok" && t.md && s == "answer"));
+    assert!(
+        matches!(&aihist::reply::parse(&saved)[..], [Text(_), Tool(bad), Tool(t), Text(s)] if bad.result.as_str().unwrap().starts_with("Invalid arguments for exec: ") && t.server && t.result == "ok" && t.md && s == "answer")
+    );
     assert!(r.apply_event(&json!({"type": "response.created"})).unwrap().shown.is_empty());
     let done = json!({"type": "response.completed", "response": {"model": "m", "messages": [], "usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5, "input_tokens_details": {"cached_tokens": 1, "cache_write_tokens": 4}, "output_tokens_details": {"reasoning_tokens": 6}, "web_search_requests": 1, "cost": 0.25, "balance": 9.5}}});
     assert_eq!(r.apply_event(&done).unwrap().response, Some(&done["response"]));

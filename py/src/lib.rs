@@ -230,48 +230,17 @@ impl Reply {
 }
 
 #[pymodule]
-fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    m.add("IM_MAX", media::IM_MAX)?;
-    m.add("IMG_TOKENS", tokens::IMG_TOKENS)?;
-    m.add("UNSUPPORTED", media::UNSUPPORTED)?;
-    m.add("VARS_REPLY", input::VARS_REPLY)?;
-    m.add("USAGE_INFO", reply::USAGE_INFO)?;
-    m.add_class::<Reply>()?;
-    m.add_function(wrap_pyfunction!(build, m)?)?;
-    m.add_function(wrap_pyfunction!(cell_media, m)?)?;
-    m.add_function(wrap_pyfunction!(cell_turn, m)?)?;
-    m.add_function(wrap_pyfunction!(group_turns, m)?)?;
-    m.add_function(wrap_pyfunction!(turns, m)?)?;
-    m.add_function(wrap_pyfunction!(references, m)?)?;
-    m.add_function(wrap_pyfunction!(media_refs, m)?)?;
-    m.add_function(wrap_pyfunction!(cell_xml, m)?)?;
-    m.add_function(wrap_pyfunction!(cell_refs, m)?)?;
-    m.add_function(wrap_pyfunction!(shown, m)?)?;
-    m.add_function(wrap_pyfunction!(cell_reply, m)?)?;
-    m.add_function(wrap_pyfunction!(envelope, m)?)?;
-    m.add_function(wrap_pyfunction!(reminder, m)?)?;
-    m.add_function(wrap_pyfunction!(is_nameerr, m)?)?;
-    m.add_function(wrap_pyfunction!(vars, m)?)?;
-    m.add_function(wrap_pyfunction!(media_item, m)?)?;
-    m.add_function(wrap_pyfunction!(resize, m)?)?;
-    m.add_function(wrap_pyfunction!(detect_mime, m)?)?;
-    m.add_function(wrap_pyfunction!(pdf_pages, m)?)?;
-    m.add_function(wrap_pyfunction!(count_tokens, m)?)?;
-    m.add_function(wrap_pyfunction!(image_parts, m)?)?;
-    m.add_function(wrap_pyfunction!(merge, m)?)?;
-    m.add_function(wrap_pyfunction!(tool_result, m)?)?;
-    m.add_function(wrap_pyfunction!(parse_reply, m)?)?;
-    m.add_function(wrap_pyfunction!(reply_messages, m)?)?;
-    m.add_function(wrap_pyfunction!(tool_segments, m)?)?;
-    m.add_function(wrap_pyfunction!(set_result, m)?)?;
-    m.add_function(wrap_pyfunction!(strip_blocks, m)?)?;
-    m.add_function(wrap_pyfunction!(tool_md, m)?)?;
-    m.add_function(wrap_pyfunction!(usage_md, m)?)?;
-    m.add_function(wrap_pyfunction!(fmt_tools, m)?)?;
-    m.add_function(wrap_pyfunction!(msg2md, m)?)?;
-    m.add_function(wrap_pyfunction!(dlg2md, m)?)?;
-    m.add_function(wrap_pyfunction!(msg2text, m)?)?;
-    m.add_function(wrap_pyfunction!(msgs2py, m)?)?;
-    Ok(())
+mod _core {
+    #[pymodule_export]
+    use super::{
+        Reply, build, cell_media, cell_refs, cell_reply, cell_turn, cell_xml, count_tokens, detect_mime, dlg2md, envelope, fmt_tools, group_turns, image_parts,
+        is_nameerr, media_item, media_refs, merge, msg2md, msg2text, msgs2py, parse_reply, pdf_pages, references, reminder, reply_messages, resize, set_result,
+        shown, strip_blocks, tool_md, tool_result, tool_segments, turns, usage_md, vars,
+    };
+    #[allow(non_upper_case_globals)] #[pymodule_export] const __version__: &str = env!("CARGO_PKG_VERSION");
+    #[pymodule_export] const IM_MAX: u32 = aihist::media::IM_MAX;
+    #[pymodule_export] const IMG_TOKENS: u64 = aihist::tokens::IMG_TOKENS;
+    #[pymodule_export] const UNSUPPORTED: &str = aihist::media::UNSUPPORTED;
+    #[pymodule_export] const VARS_REPLY: &str = aihist::input::VARS_REPLY;
+    #[pymodule_export] const USAGE_INFO: &str = aihist::reply::USAGE_INFO;
 }
