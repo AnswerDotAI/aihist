@@ -227,9 +227,14 @@ const FILTERED: &str = "AI server provider content filter was applied to this re
 #[derive(Debug, Default)]
 pub struct Event<'a> { pub shown: String, pub thinking: Option<&'a str>, pub call: Option<Call>, pub response: Option<&'a Value> }
 
-fn response_call(item: &Value, id_key: &str) -> Call {
-    let arguments = item["arguments"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
-    Call { id: item[id_key].as_str().map(String::from), name: item["name"].as_str().unwrap_or_default().into(), arguments, ..Default::default() }
+fn response_call(item: &Value, server: bool) -> Result<Call, String> {
+    let id = item[if server { "id" } else { "call_id" }].as_str().map(String::from);
+    let name = item["name"].as_str().unwrap_or_default();
+    let arguments = match item["arguments"].as_str().and_then(|s| serde_json::from_str(s).ok()) {
+        Some(args) => args, None if server => Map::new(),
+        None => return Err(format!("Invalid arguments for {name}: expected a JSON object"))
+    };
+    Ok(Call { id, name: name.into(), arguments, server, ..Default::default() })
 }
 
 fn response_usage(r: &Value) -> Usage {
@@ -317,12 +322,12 @@ impl Reply {
                 out.shown = self.thinking();
             }
             "response.output_item.done" if item["type"] == "function_call" => {
-                let c = response_call(item, "call_id");
+                let c = response_call(item, false)?;
                 out.shown = self.begin(c.clone());
                 out.call = Some(c);
             }
             "response.output_item.added" if item["type"] == "server_tool_call" => {
-                out.shown = self.begin(Call { server: true, ..response_call(item, "id") });
+                out.shown = self.begin(response_call(item, true)?);
             }
             "response.output_item.done" if item["type"] == "server_tool_call" => {
                 self.complete(

@@ -134,7 +134,10 @@ fn apply_event_updates_reply_and_usage() {
     let s = r.apply_event(&ev).unwrap();
     assert_eq!((s.thinking, s.shown.as_str()), (Some("plan"), "🧠"));
     assert_eq!(r.apply_event(&json!({"type": "response.output_text.delta", "delta": "hi"})).unwrap().shown, "\n\nhi");
-    let c = r.apply_event(&json!({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "c1", "name": "exec", "arguments": "{\"code\":\"1+1\"}"}})).unwrap().call.unwrap();
+    let call = |args: &str| json!({"type": "response.output_item.done", "item": {"type": "function_call", "call_id": "c1", "name": "exec", "arguments": args}});
+    for args in ["{", "[]"] { assert!(r.apply_event(&call(args)).is_err()); }
+    assert!(!r.has_local_call);
+    let c = r.apply_event(&call(r#"{"code":"1+1"}"#)).unwrap().call.unwrap();
     assert_eq!((c.id.as_deref(), c.name.as_str(), c.arguments["code"].as_str()), (Some("c1"), "exec", Some("1+1")));
     let item = json!({"type": "server_tool_call", "id": "s1", "name": "search", "arguments": "{}"});
     assert!(r.apply_event(&json!({"type":"response.output_item.added", "item":item})).unwrap().shown.contains("⏳"));
