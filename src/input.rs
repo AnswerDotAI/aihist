@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use crate::Caps;
-use crate::cells::{ai_fmt, content, envelope, kind, msg, parts, shown, stored_atts, text_str, truthy};
+use crate::cells::{ai_fmt, content, envelope, kind, msg, msg_parts, outputs, shown, stored_atts, text_str, truthy};
 use crate::media::{self, escape, text, xml_attr};
 use crate::{output, reply, tokens};
 
@@ -71,7 +71,8 @@ impl Entry {
 
 /// One cell's model parts and its normalized saved reply, with complete call IDs.
 pub async fn turn(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Turn {
-    Turn { parts: parts(nb, cell, caps, ctx).await, reply: crate::cells::is_prompt(cell).then(|| ai_fmt(&msg(cell).out)), cache: false }
+    let (m, parts) = msg_parts(nb, cell, caps, ctx).await;
+    Turn { parts, reply: (m.typ == "prompt").then(|| ai_fmt(&m.out)), cache: false }
 }
 
 /// Cell `cell` of notebook `nb` as a message.
@@ -264,15 +265,14 @@ pub async fn build(p: &Prompt, ctx: &media::Context<'_>) -> Result<Vec<Value>, S
     let fixed: u64 = pre.iter().chain(&last).map(|e| e.tokens).sum::<u64>() + p.instructions.as_deref().map_or(0, |s| scaled(tokens::count(s)));
     let budget = (caps.max_input_tokens.unwrap_or(WINDOW) as f64 * FILL) as u64;
     let (selected, dropped) = fit(hist, budget.saturating_sub(fixed));
-    let mut hist = vec![];
-    for i in selected { hist.push(entry(&p.nb, &all[i], caps, ctx).await); }
+    let mut entries: Vec<_> = pre.into_iter().map(|e| e.turn).collect();
+    for i in selected { entries.push(turn(&p.nb, &all[i], caps, ctx).await); }
     if dropped > 0 {
-        last.insert(
-            0,
-            Entry::text(reminder(&format!("Notify the user if relevant: {dropped} older non-pinned dialog message(s) were omitted to fit the model context."))),
-        );
+        let notice = reminder(&format!("Notify the user if relevant: {dropped} older non-pinned dialog message(s) were omitted to fit the model context."));
+        entries.push(Turn { parts: vec![text(notice)], ..Default::default() });
     }
-    let mut input = turns(pre.into_iter().chain(hist).chain(last).map(|e| e.turn).collect());
+    entries.extend(last.into_iter().map(|e| e.turn));
+    let mut input = turns(entries);
     if let Some(s) = p.instructions.as_deref().filter(|s| !s.is_empty()) {
         input.insert(0, json!({"type": "message", "role": "developer", "content": [text(s.to_owned())]}));
     }
@@ -290,7 +290,7 @@ pub fn title_input(cells: &[Value]) -> Option<String> {
     for cell in cells {
         let src = content(cell);
         if !src.trim().is_empty() { text.push(format!("{}: {src}", kind(cell))); }
-        let out = output::render_text(cell["outputs"].as_array().map(Vec::as_slice).unwrap_or_default(), false, false);
+        let out = output::render_text(outputs(cell), false, false);
         if !out.trim().is_empty() { text.push(format!("Output: {out}")); }
     }
     (!text.is_empty()).then(|| text.join("\n\n").chars().take(8000).collect())

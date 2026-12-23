@@ -18,9 +18,11 @@ static ATT_REF: LazyLock<Regex> =
 static MEDIA_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\(([^)#]+)#ai\)").expect("a valid regex"));
 
 /// External media links marked #ai, in source order, from a note or prompt's content.
-pub fn media_refs(cell: &Value) -> Vec<String> {
+pub fn media_refs(cell: &Value) -> Vec<String> { links(cell, &content(cell)) }
+
+fn links(cell: &Value, source: &str) -> Vec<String> {
     if cell["cell_type"] != "markdown" && !is_prompt(cell) { return vec![]; }
-    MEDIA_REF.captures_iter(&content(cell)).map(|c| c[1].to_owned()).filter(|s| !s.starts_with("attachment:")).collect()
+    MEDIA_REF.captures_iter(source).map(|c| c[1].to_owned()).filter(|s| !s.starts_with("attachment:")).collect()
 }
 
 /// A cell's attachments: its own, or for a code cell, the notebook's `metadata.attachments` entry for its id. nbformat allows attachments only on markdown and raw cells, so aidialog's notebook format keeps a code cell's there.
@@ -65,16 +67,20 @@ pub struct Msg {
 }
 
 /// `cell` as a dialog message. A prompt is a code cell with `solveit_ai` metadata, a `%%prompt` first line and its reply in a Markdown output.
-pub fn msg(cell: &Value) -> Msg {
-    let src = content(cell);
-    let outs = cell["outputs"].as_array().map(Vec::as_slice).unwrap_or_default();
+pub fn msg(cell: &Value) -> Msg { rendered(cell).0 }
+
+pub(crate) fn outputs(cell: &Value) -> &[Value] { cell["outputs"].as_array().map(Vec::as_slice).unwrap_or_default() }
+
+/// The first Markdown output of a prompt, before any history or display formatting.
+pub fn saved_reply(cell: &Value) -> String { outputs(cell).iter().find_map(|o| o.get("data")?.get("text/markdown")).map(text_str).unwrap_or_default() }
+
+fn rendered(cell: &Value) -> (Msg, Vec<(&'static str, String)>) {
     let typ = kind(cell);
-    if !is_prompt(cell) {
-        let out = if typ != "code" { String::new() } else { output::render(output::stored(outs), output::RenderMode::Code).text };
-        return Msg { typ, content: src, out };
-    }
-    let out = outs.iter().find_map(|o| o.get("data")?.get("text/markdown")).map(text_str).unwrap_or_default();
-    Msg { typ: "prompt", content: src, out }
+    let (out, images) = match typ {
+        "code" => { let r = output::render(output::stored(outputs(cell)), output::RenderMode::Code); (r.text, r.images) }
+        "prompt" => (saved_reply(cell), vec![]), _ => (String::new(), vec![])
+    };
+    (Msg { typ, content: content(cell), out }, images)
 }
 
 /// A reply as the model's history holds it, as aidialog's `ai_fmt` gives it: trimmed, without the interruption line, and marked pending when empty
@@ -103,18 +109,22 @@ pub fn xml(cell: &Value, m: &Msg) -> String {
     format!("<{tag}{attrs}>{}{out}</{tag}>", m.content)
 }
 
-/// Referenced attachments, marked links, then code output images.
-pub async fn media(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
-    let source = content(cell);
+async fn source_media(nb: &Value, cell: &Value, source: &str, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
     let refs: HashSet<&str> =
-        ATT_REF.captures_iter(&source).filter_map(|c| c.get(1).or_else(|| c.get(2))).map(|g| g.as_str().strip_suffix("#ai").unwrap_or(g.as_str())).collect();
+        ATT_REF.captures_iter(source).filter_map(|c| c.get(1).or_else(|| c.get(2))).map(|g| g.as_str().strip_suffix("#ai").unwrap_or(g.as_str())).collect();
     let mut res = vec![];
     for (id, a) in stored_atts(nb, cell).into_iter().flatten().filter(|(id, _)| refs.contains(id.as_str())) {
         let entry = a.as_object().and_then(|o| o.iter().next());
         let data = entry.map(|(_, v)| text_str(v)).ok_or_else(|| "media data unavailable".to_string()).and_then(|s| media::decode(&s));
         res.extend(media::item("content", id, data, entry.map(|(mime, _)| mime.as_str()), caps));
     }
-    for reference in media_refs(cell) { res.extend(media::item("content", &reference, media::load(&reference, ctx).await, None, caps)); }
+    for reference in links(cell, source) { res.extend(media::item("content", &reference, media::load(&reference, ctx).await, None, caps)); }
+    res
+}
+
+/// Referenced attachments, marked links, then code output images.
+pub async fn media(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
+    let mut res = source_media(nb, cell, &content(cell), caps, ctx).await;
     if cell["cell_type"] == "code" && !is_prompt(cell) {
         for d in cell["outputs"].as_array().into_iter().flatten().filter_map(|o| o["data"].as_object()) {
             let Some((mime, v)) = tokens::first_mime(d, &IMG_MIMES) else { continue; };
@@ -131,9 +141,12 @@ pub fn shown(cell: &Value) -> bool {
 }
 
 /// Cell `cell` of notebook `nb` as a model reads it: its media, then its XML.
-pub async fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
-    let m = msg(cell);
-    let mut res = media(nb, cell, caps, ctx).await;
+pub async fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { msg_parts(nb, cell, caps, ctx).await.1 }
+
+pub(crate) async fn msg_parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> (Msg, Vec<Value>) {
+    let (m, images) = rendered(cell);
+    let mut res = source_media(nb, cell, &m.content, caps, ctx).await;
+    res.extend(output::image_parts(&images, caps));
     res.push(text(xml(cell, &m)));
-    res
+    (m, res)
 }

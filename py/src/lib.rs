@@ -80,7 +80,7 @@ fn shown(cell: &str) -> PyResult<bool> { Ok(cells::shown(&de(cell)?)) }
 
 /// A prompt cell's reply as a model's history holds it; `None` for any other cell
 #[pyfunction]
-fn cell_reply(cell: &str) -> PyResult<Option<String>> { let m = cells::msg(&de(cell)?); Ok((m.typ == "prompt").then(|| cells::ai_fmt(&m.out))) }
+fn cell_reply(cell: &str) -> PyResult<Option<String>> { let cell = de(cell)?; Ok(cells::is_prompt(&cell).then(|| cells::ai_fmt(&cells::saved_reply(&cell)))) }
 
 /// The sigil references in `cell`, as `{vars, cmds, tools}`
 #[pyfunction]

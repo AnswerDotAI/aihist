@@ -5,7 +5,7 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-use crate::cells::{self, ai_fmt, kind, msg, text_str, truthy};
+use crate::cells::{self, ai_fmt, kind, outputs, saved_reply, text_str, truthy};
 use crate::output::{render_md, render_outputs_ai, render_text};
 use crate::reply::{TOOL_INFO, USAGE_INFO, fenced_ch, fmt_tools, strip_blocks};
 
@@ -42,20 +42,21 @@ pub fn is_exported(cell: &Value) -> bool {
 
 /// One cell as Markdown, resolving prompt/code attachments from `nb` when present; `None` for empty code
 pub fn msg2md_in(nb: Option<&Value>, cell: &Value, language: &str, weave: bool) -> Option<String> {
-    let m = msg(cell);
-    match m.typ {
-        "note" => Some(inline_atts(nb, cell, m.content)),
-        "raw" => Some(fenced_ch(&m.content, "", '`')),
+    match kind(cell) {
+        "note" => Some(inline_atts(nb, cell, cells::content(cell))),
+        "raw" => Some(fenced_ch(&cells::content(cell), "", '`')),
         "prompt" => {
-            let mut parts = vec![fenced_ch(&inline_atts(nb, cell, m.content), " prompt", ':')];
-            if !m.out.trim().is_empty() { parts.push(fenced_ch(&inline_atts(nb, cell, fmt_tools(&m.out)), " reply", ':')); }
+            let mut parts = vec![fenced_ch(&inline_atts(nb, cell, cells::content(cell)), " prompt", ':')];
+            let reply = saved_reply(cell);
+            if !reply.trim().is_empty() { parts.push(fenced_ch(&inline_atts(nb, cell, fmt_tools(&reply)), " reply", ':')); }
             Some(parts.join("\n\n"))
         }
         _ => {
-            let outs = cell["outputs"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let outs = outputs(cell);
             if weave { let text = render_text(outs, false, false); return (!text.is_empty()).then_some(text); }
             let mut parts = Vec::new();
-            if !m.content.trim().is_empty() { parts.push(fenced_ch(&m.content, language, '`')); }
+            let source = cells::content(cell);
+            if !source.trim().is_empty() { parts.push(fenced_ch(&source, language, '`')); }
             let rendered = render_md(outs, true);
             if !rendered.is_empty() { parts.push(fenced_ch(&rendered, " output", ':')); }
             (!parts.is_empty()).then(|| parts.join("\n\n"))
@@ -85,17 +86,15 @@ pub fn dlg2md(cells: &[Value], language: &str) -> String {
     format!("{joined}\n")
 }
 
-/// Input source or plain-text output for copying one message part (`"input"` or `"output"`)
-pub fn msg2text(cell: &Value, part: &str) -> Result<String, &'static str> {
-    let m = msg(cell);
-    if part == "input" { return Ok(m.content); }
-    if part != "output" { return Err("Choose input or output text"); }
-    if m.typ == "prompt" { return Ok(ai_fmt(&strip_blocks(&m.out, &[TOOL_INFO, USAGE_INFO]))); }
-    if m.typ == "code" {
-        let outs = cell["outputs"].as_array().map(Vec::as_slice).unwrap_or_default();
-        return Ok(render_outputs_ai(outs, false));
+fn plain_output(cell: &Value) -> String {
+    match kind(cell) {
+        "prompt" => ai_fmt(&strip_blocks(&saved_reply(cell), &[TOOL_INFO, USAGE_INFO])), "code" => render_outputs_ai(outputs(cell), false), _ => String::new()
     }
-    Ok(String::new())
+}
+
+/// Input source or plain-text output for copying one message part ("input" or "output")
+pub fn msg2text(cell: &Value, part: &str) -> Result<String, &'static str> {
+    match part { "input" => Ok(cells::content(cell)), "output" => Ok(plain_output(cell)), _ => Err("Choose input or output text") }
 }
 
 fn comment_lines(text: &str, prefix: &str) -> String {
@@ -111,16 +110,17 @@ pub fn msgs2py(cells: &[Value], full: bool) -> String {
     }
     let mut parts = Vec::new();
     for cell in cells {
-        let m = msg(cell);
+        let typ = kind(cell);
+        let source = cells::content(cell);
         let id = cell["id"].as_str().unwrap_or("");
-        parts.push(format!("# --- Cell: {id} ({}) ---", m.typ));
-        parts.push(if m.typ == "code" { m.content.clone() } else { comment_lines(&m.content, "#") });
-        if m.typ == "code" {
-            let out = msg2text(cell, "output").unwrap_or_default();
+        parts.push(format!("# --- Cell: {id} ({typ}) ---"));
+        parts.push(if typ == "code" { source } else { comment_lines(&source, "#") });
+        if typ == "code" {
+            let out = plain_output(cell);
             if !out.is_empty() { parts.push(comment_lines(&out, "#>")); }
-        } else if m.typ == "prompt" && cell["outputs"].as_array().is_some_and(|a| !a.is_empty()) {
+        } else if typ == "prompt" && !outputs(cell).is_empty() {
             parts.push("# --- Assistant Response ---".to_owned());
-            parts.push(comment_lines(&msg2text(cell, "output").unwrap_or_default(), "#"));
+            parts.push(comment_lines(&plain_output(cell), "#"));
         }
     }
     parts.join("\n\n")
