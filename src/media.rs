@@ -60,30 +60,19 @@ fn file_mime(reference: &str) -> Option<&str> {
     else { mime_guess::from_path(path).first_raw() }
 }
 
-/// The MIME type of `d` from its leading bytes: PDF, common audio and video formats, and images.
+/// The leading bytes of PDF, common audio and video formats, and images. `?` stands for any byte. The first match wins.
+const SIGNATURES: &[(&[u8], &str)] = &[
+    (b"%PDF", "application/pdf"), (b"RIFF????WAVE", "audio/wav"), (b"RIFF????AVI ", "video/avi"), (b"RIFF????WEBP", "image/webp"), (b"ID3", "audio/mp3"),
+    (b"\xff\xfb", "audio/mp3"), (b"\xff\xf3", "audio/mp3"), (b"FORM????AIFF", "audio/aiff"), (b"OggS", "audio/ogg"), (b"fLaC", "audio/flac"),
+    (b"????ftyp3gp", "video/3gpp"), (b"????ftyp", "video/mp4"), (b"\x1a\x45\xdf", "video/webm"), (b"FLV", "video/x-flv"), (b"\x30\x26\xb2\x75", "video/wmv"),
+    (b"\x00\x00\x01\xb3", "video/mpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"), (b"BM", "image/bmp"), (b"II*\0", "image/tiff"), (b"MM\0*", "image/tiff"),
+];
+
+/// The MIME type of `d` from its leading bytes
 pub fn detect_mime(d: &[u8]) -> Option<&'static str> {
-    let at = |pos: usize, sig: &[u8]| d.get(pos..pos + sig.len()) == Some(sig);
-    let sub = |sig: &[u8]| d.get(8..8 + sig.len()) == Some(sig);
-    Some(if at(0, b"%PDF") { "application/pdf" }
-    else if at(0, b"RIFF") {
-        if sub(b"WAVE") { "audio/wav" } else if sub(b"AVI ") { "video/avi" } else if sub(b"WEBP") { "image/webp" } else { return None; }
-    } else if at(0, b"ID3") || at(0, b"\xff\xfb") || at(0, b"\xff\xf3") { "audio/mp3" }
-    else if at(0, b"FORM") {
-        if sub(b"AIFF") { "audio/aiff" } else { return None; }
-    } else if at(0, b"OggS") { "audio/ogg" }
-    else if at(0, b"fLaC") { "audio/flac" }
-    else if at(4, b"ftyp") { if sub(b"3gp") { "video/3gpp" }
-    else { "video/mp4" } }
-    else if at(0, b"\x1a\x45\xdf") { "video/webm" }
-    else if at(0, b"FLV") { "video/x-flv" }
-    else if at(0, b"\x30\x26\xb2\x75") { "video/wmv" }
-    else if at(0, b"\x00\x00\x01\xb3") { "video/mpeg" }
-    else if at(0, b"\x89PNG\r\n\x1a\n") { "image/png" }
-    else if at(0, b"\xff\xd8\xff") { "image/jpeg" }
-    else if at(0, b"GIF87a") || at(0, b"GIF89a") { "image/gif" }
-    else if at(0, b"BM") { "image/bmp" }
-    else if at(0, b"II*\0") || at(0, b"MM\0*") { "image/tiff" }
-    else { return None; })
+    let starts = |sig: &[u8]| d.len() >= sig.len() && sig.iter().zip(d).all(|(s, b)| *s == b'?' || s == b);
+    SIGNATURES.iter().find(|(sig, _)| starts(sig)).map(|(_, mime)| *mime)
 }
 
 /// Can a model with `caps` read media of type `mime`? `caps.input_modalities` lists the kinds it reads besides text:
@@ -281,13 +270,11 @@ pub fn ctext(p: &Value) -> String {
 /// The Responses content part holding media `data` of type `mime`
 pub fn part(mime: &str, data: &[u8]) -> Value {
     let url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(data));
-    match mime.split('/').next() {
-        Some("image") => json!({"type": "input_image", "image_url": url}),
-        Some("video") => json!({"type": "input_video", "video_url": url}),
-        Some("audio") => json!({"type": "input_audio", "text": url, "mime": mime}),
-        _ => {
-            json!({"type": "input_file", "file_data": url, "filename": format!("upload.{}", mime.rsplit('/').next().unwrap_or_default())})
-        }
+    let (kind, format) = mime.split_once('/').unwrap_or_default();
+    match kind {
+        "image" => json!({"type": "input_image", "image_url": url}), "video" => json!({"type": "input_video", "video_url": url}),
+        "audio" => json!({"type": "input_audio", "text": url, "mime": mime}),
+        _ => json!({"type": "input_file", "file_data": url, "filename": format!("upload.{format}")})
     }
 }
 

@@ -1,6 +1,7 @@
 //! Kernel outputs as a model reads them: a code cell's outputs, and the result of a tool call that runs code.
 
 use serde_json::{Map, Value};
+use std::mem;
 #[cfg(feature = "full")] use {crate::{Caps, media}, regex::Regex, serde_json::json, std::sync::LazyLock};
 
 /// Text mimes in reading preference order; the first one present is the one counted
@@ -87,45 +88,42 @@ pub enum RenderMode { Mcp, Code, Call }
 /// Render kernel outputs as text and images. A single plain or Markdown result stands alone; otherwise tag each output with its kind and MIME type.
 /// Code and MCP unwrap a Python string repr. Only MCP caps traceback lines and wraps each full output in `𝍁…𝍁`.
 pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, mode: RenderMode) -> Rendered {
-    let mut texts: Vec<(String, Option<&'static str>, String)> = vec![];
+    let mcp = mode == RenderMode::Mcp;
+    let mut texts: Vec<(&str, Option<&str>, String)> = vec![];
     let (mut images, mut full) = (vec![], false);
     for (typ, o) in outs {
         match typ {
             "stream" => {
-                let tag = o["name"].as_str().unwrap_or("stdout").to_string();
-                let text = text_str(&o["text"]);
-                if let Some((last, None, body)) = texts.last_mut() && last == &tag { body.push_str(&text) } else { texts.push((tag, None, text)) }
+                let (tag, text) = (o["name"].as_str().unwrap_or("stdout"), text_str(&o["text"]));
+                if let Some((last, None, body)) = texts.last_mut() && *last == tag { body.push_str(&text) } else { texts.push((tag, None, text)) }
             }
             "error" => {
-                let text = o["traceback"].as_array().map(|v| traceback(v, mode == RenderMode::Mcp)).filter(|s| !s.is_empty())
+                let text = o["traceback"].as_array().map(|v| traceback(v, mcp)).filter(|s| !s.is_empty())
                     .unwrap_or_else(|| format!("{}: {}", text_str(&o["ename"]), text_str(&o["evalue"])));
-                texts.push(("error".into(), None, text));
+                texts.push((typ, None, text));
             }
             "display_data" | "execute_result" => {
+                let Some(data) = o["data"].as_object() else { continue };
                 let marked = o["metadata"]["full"] == true;
                 full |= marked;
-                let data = o["data"].as_object();
-                if let Some((mime, value)) = data.and_then(|d| first_mime(d, &TEXT_MIMES)) {
-                    let s = text_str(value);
-                    let unquote = mode != RenderMode::Call && typ == "execute_result" && mime == "text/plain" && data.is_some_and(|d| d.len() == 1);
-                    let s = if unquote { py_str(&s).unwrap_or(s) } else { s };
-                    let s = strip_ansi(&s);
-                    let s = if marked && mode == RenderMode::Mcp && !s.is_empty() { format!("𝍁{s}𝍁") } else { s };
-                    texts.push((typ.into(), Some(mime), s));
+                if let Some((mime, value)) = first_mime(data, &TEXT_MIMES) {
+                    let mut s = text_str(value);
+                    let repr = mode != RenderMode::Call && typ == "execute_result" && mime == "text/plain" && data.len() == 1;
+                    if repr && let Some(shown) = py_str(&s) { s = shown }
+                    s = strip_ansi(&s);
+                    if marked && mcp && !s.is_empty() { s = format!("𝍁{s}𝍁") }
+                    texts.push((typ, Some(mime), s));
                 }
-                if let Some((mime, value)) = data.and_then(|d| first_mime(d, &IMG_MIMES)) { images.push((mime, text_str(value))) }
+                if let Some((mime, value)) = first_mime(data, &IMG_MIMES) { images.push((mime, text_str(value))) }
             }
             _ => {}
         }
     }
-    let mut nonempty: Vec<_> = texts.into_iter().map(|(tag, mime, body)| {
-        let body = if mime.is_none() { strip_ansi(&clean_cli(&body)) } else { body };
-        (tag, mime, body)
-    }).filter(|(_, _, s)| !s.is_empty()).collect();
-    let md = matches!(nonempty.as_slice(), [(_, Some("text/markdown"), _)]);
-    let bare = matches!(nonempty.as_slice(), [(_, None | Some("text/plain" | "text/markdown"), _)]);
-    let text = if bare { nonempty.remove(0).2 } else {
-        nonempty.into_iter().map(|(tag, mime, body)| {
+    for (_, mime, body) in &mut texts { if mime.is_none() { *body = strip_ansi(&clean_cli(body)) } }
+    texts.retain(|(_, _, body)| !body.is_empty());
+    let md = matches!(texts[..], [(_, Some("text/markdown"), _)]);
+    let text = if let [(_, None | Some("text/plain" | "text/markdown"), body)] = &mut texts[..] { mem::take(body) } else {
+        texts.iter().map(|(tag, mime, body)| {
             let attr = mime.filter(|&m| m != "text/plain").map(|m| format!(" mime=\"{m}\"")).unwrap_or_default();
             format!("<{tag}{attr}>\n{}\n</{tag}>", body.trim_end_matches('\n'))
         }).collect::<Vec<_>>().join("\n")
@@ -133,7 +131,7 @@ pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, mode: Render
     let clipped = text.len() > TEXT_MAX;
     let mut text = keep_ends(text, 0, TEXT_MAX);
     // A cut inside a marked result leaves the closing marker in the retained tail.
-    if clipped && mode == RenderMode::Mcp && full && text.matches('𝍁').count() % 2 == 1 { text.insert(0, '𝍁'); }
+    if clipped && mcp && full && text.matches('𝍁').count() % 2 == 1 { text.insert(0, '𝍁'); }
     Rendered { text, images, full, md }
 }
 
@@ -237,37 +235,20 @@ pub fn normalize_text_latex(s: &str, dollars: bool) -> String {
 /// Concatenate stdout, stderr and markdown streams, keeping `error` and `execute_result` outputs at the end
 #[cfg(feature = "full")]
 pub(crate) fn concat_streams(outputs: &[Value]) -> Vec<Value> {
-    let (mut stdout, mut stderr, mut markdown) = (String::new(), String::new(), String::new());
-    let (mut has_out, mut has_err, mut has_md) = (false, false, false);
-    let (mut res, mut exec_results) = (Vec::new(), Vec::new());
+    let mut streams = ["stdout", "stderr", "markdown"].map(|name| (name, String::new()));
+    let (mut res, mut last) = (vec![], vec![]);
     for out in outputs {
-        match out["output_type"].as_str().unwrap_or("") {
-            "stream" => {
-                let text = text_str(&out["text"]);
-                match out["name"].as_str().unwrap_or("") {
-                    "stdout" => {
-                        stdout.push_str(&text);
-                        has_out = true;
-                    }
-                    "stderr" => {
-                        stderr.push_str(&text);
-                        has_err = true;
-                    }
-                    "markdown" => {
-                        markdown.push_str(&text);
-                        has_md = true;
-                    }
-                    _ => res.push(out.clone()),
-                }
-            }
-            "error" | "execute_result" => exec_results.push(out.clone()),
-            _ => res.push(out.clone()),
-        }
+        let typ = out["output_type"].as_str().unwrap_or("");
+        if typ == "stream" && let Some((_, text)) = streams.iter_mut().find(|(name, _)| out["name"] == *name) {
+            text.push_str(&text_str(&out["text"]))
+        } else if matches!(typ, "error" | "execute_result") { last.push(out.clone()) }
+        else { res.push(out.clone()) }
     }
-    if has_out { res.push(json!({ "output_type": "stream", "name": "stdout", "text": clean_cli(&stdout) })); }
-    if has_err { res.push(json!({ "output_type": "stream", "name": "stderr", "text": clean_cli(&stderr) })); }
-    if has_md { res.push(json!({ "output_type": "display_data", "data": { "text/markdown": markdown }, "metadata": {} })); }
-    res.extend(exec_results);
+    res.extend(streams.into_iter().filter(|(_, text)| !text.is_empty()).map(|(name, text)| match name {
+        "markdown" => json!({"output_type": "display_data", "data": {"text/markdown": text}, "metadata": {}}),
+        _ => json!({"output_type": "stream", "name": name, "text": clean_cli(&text)}),
+    }));
+    res.extend(last);
     res
 }
 
