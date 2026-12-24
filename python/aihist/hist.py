@@ -180,14 +180,13 @@ def chat2dlg(
                 atts.append(Attachment(base64.b64decode(data), mime))
                 segs.append(f'![](attachment:{atts[-1].id})')
             else: raise ValueError(f'unsupported user part: {p.type}')
-        meta = getattr(u, 'meta', None)
-        uid = (meta or {}).get('uid') or f'{name}\x1f{i}'
-        kw = dict(id=hashlib.md5(uid.encode()).hexdigest()[:8])
-        if meta: kw['meta'] = meta
+        meta = getattr(u, 'meta', None) or {}
+        uid = meta.get('uid') or f'{name}\x1f{i}'
+        mid = hashlib.md5(uid.encode()).hexdigest()[:8]
         if segs and (mt := _env_pat.search(segs[-1])):
             segs[-1] = segs[-1][:mt.start()] + mt['task']
-            if mt['sid']: kw['id'] = mt['sid']
-        dlg.mk_message('\n\n'.join(segs), msg_type=sprompt, output=hist2fmt(replies, mx=mx), attachments=atts, **kw)
+            mid = mt['sid'] or mid
+        dlg.mk_message('\n\n'.join(segs), msg_type=sprompt, output=hist2fmt(replies, mx=mx), attachments=atts, id=mid, meta=meta)
     return dlg
 
 
@@ -336,10 +335,12 @@ def media_item(
     mime: str = None,     # Optional MIME type override
 ) -> list:
     "Format media `data` as `[xml_tag, data]`, or `[media-unavailable tag]` when the model cannot read it."
-    try: data = data() if callable(data) else data
-    except (OSError, binascii.Error): data = None
-    if callable(media_id): media_id = media_id(data) if isinstance(data, bytes) else 'unknown'
-    return _content(json.loads(_core.media_item(media_type, media_id, data if isinstance(data, bytes) else None, _caps(aim_info), mime)))
+    if callable(data):
+        try: data = data()
+        except (OSError, binascii.Error): data = None
+    if not isinstance(data, bytes): data = None
+    if callable(media_id): media_id = media_id(data) if data is not None else 'unknown'
+    return _content(json.loads(_core.media_item(media_type, media_id, data, _caps(aim_info), mime)))
 
 
 def resize_img(

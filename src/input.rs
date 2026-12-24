@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
+use std::iter;
 use std::path::Path;
 
 use crate::Caps;
@@ -189,33 +190,21 @@ pub fn turns(entries: Vec<Turn>) -> Vec<Value> {
     input
 }
 
+/// `base` cut to 64 characters, with a number at the end if that ID is in `used`
 fn unique_call_id(base: &str, used: &mut HashSet<String>) -> String {
-    let id: String = base.chars().take(64).collect();
-    if used.insert(id.clone()) { return id; }
-    for n in 2.. {
-        let suf = format!("_{n}");
-        let cand = format!("{}{suf}", base.chars().take(64 - suf.len()).collect::<String>());
-        if used.insert(cand.clone()) { return cand; }
-    }
-    unreachable!()
+    let short = |suffix: String| base.chars().take(64 - suffix.len()).collect::<String>() + &suffix;
+    iter::once(String::new()).chain((2..).map(|n| format!("_{n}"))).map(short).find(|id| used.insert(id.clone())).expect("endless candidates")
 }
 
+/// Replaces each call ID with one that providers accept. Results come after their calls and in the same order, so they take the calls' new IDs in turn.
 fn model_call_ids(items: &mut [Value]) {
-    let (mut used, mut pending): (HashSet<String>, HashMap<String, VecDeque<String>>) = (HashSet::new(), HashMap::new());
+    let (mut used, mut calls) = (HashSet::new(), VecDeque::new());
     for item in items {
-        let Some(id) = item["call_id"].as_str().map(str::to_owned) else { continue };
-        match item["type"].as_str() {
-            Some("function_call") => {
-                let mapped = unique_call_id(&id, &mut used);
-                pending.entry(id).or_default().push_back(mapped.clone());
-                item["call_id"] = mapped.into();
-            }
-            Some("function_call_output") => {
-                let mapped = pending.get_mut(&id).and_then(VecDeque::pop_front).unwrap_or_else(|| id.chars().take(64).collect());
-                item["call_id"] = mapped.into();
-            }
-            _ => {}
-        }
+        if item["type"] == "function_call" {
+            let id = unique_call_id(item["call_id"].as_str().unwrap_or_default(), &mut used);
+            item["call_id"] = id.as_str().into();
+            calls.push_back(id);
+        } else if item["type"] == "function_call_output" { item["call_id"] = calls.pop_front().expect("a result follows its call").into() }
     }
 }
 
