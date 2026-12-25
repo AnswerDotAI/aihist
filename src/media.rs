@@ -82,6 +82,8 @@ pub fn supported(mime: &str, caps: &Caps) -> bool {
     caps.input_modalities.iter().any(|k| k == kind)
 }
 
+// Direct codecs + native-channel Lanczos-3 avoid the `image` crate's unconditional `moxcms`/`pxfm`
+// build and binary weight, keep zero-copy JPEG header sniffing, and avoid widening 1-3 ch images to Rgba32F.
 fn lanczos3(x: f64) -> f64 {
     let ax = x.abs();
     if ax == 0.0 { return 1.0; }
@@ -132,17 +134,18 @@ fn resample(src: &[u8], w: usize, h: usize, nw: usize, nh: usize, ch: usize) -> 
     dst
 }
 
-/// `data` with its area limited to `max` pixels, in the same format. Other media are unchanged.
+/// `data` with its area limited to `max` pixels, encoded as `mime`. Other media are unchanged.
 pub fn resize(data: Vec<u8>, mime: &str, max: u32) -> Result<Vec<u8>, String> {
     if !IMG_MIMES.contains(&mime) { return Ok(data); }
     let src_mime = detect_mime(&data).unwrap_or(mime);
+    let fits = |w: u32, h: u32| u64::from(w) * u64::from(h) <= u64::from(max);
     let (buf, w, h, ch) = match src_mime {
         "image/png" => {
             let mut dec = png::Decoder::new(std::io::Cursor::new(&data));
             dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
             let mut reader = dec.read_info().map_err(|e| e.to_string())?;
             let (w, h) = (reader.info().width, reader.info().height);
-            if (w as f64) * (h as f64) <= max as f64 { return Ok(data); }
+            if src_mime == mime && fits(w, h) { return Ok(data); }
             let mut buf = vec![0u8; reader.output_buffer_size().ok_or("png image too large")?];
             let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
             buf.truncate(info.buffer_size());
@@ -158,7 +161,7 @@ pub fn resize(data: Vec<u8>, mime: &str, max: u32) -> Result<Vec<u8>, String> {
             dec.decode_headers().map_err(|e| e.to_string())?;
             let (w, h) = dec.dimensions().ok_or("missing jpeg dimensions")?;
             let (w, h) = (w as u32, h as u32);
-            if (w as f64) * (h as f64) <= max as f64 { return Ok(data); }
+            if src_mime == mime && fits(w, h) { return Ok(data); }
             let out_cs = if dec.input_colorspace() == Some(ColorSpace::Luma) { ColorSpace::Luma } else { ColorSpace::RGB };
             dec.set_options(dec.options().jpeg_set_out_colorspace(out_cs));
             let buf = dec.decode().map_err(|e| e.to_string())?;
@@ -167,7 +170,7 @@ pub fn resize(data: Vec<u8>, mime: &str, max: u32) -> Result<Vec<u8>, String> {
         "image/webp" => {
             let mut dec = image_webp::WebPDecoder::new(std::io::Cursor::new(&data)).map_err(|e| e.to_string())?;
             let (w, h) = dec.dimensions();
-            if (w as f64) * (h as f64) <= max as f64 { return Ok(data); }
+            if src_mime == mime && fits(w, h) { return Ok(data); }
             let ch = if dec.has_alpha() { 4 } else { 3 };
             let mut buf = vec![0u8; dec.output_buffer_size().ok_or("webp image too large")?];
             dec.read_image(&mut buf).map_err(|e| e.to_string())?;
@@ -175,9 +178,11 @@ pub fn resize(data: Vec<u8>, mime: &str, max: u32) -> Result<Vec<u8>, String> {
         }
         other => return Err(format!("unsupported image format {other}")),
     };
-    let s = (max as f64 / (w as f64 * h as f64)).sqrt();
-    let (nw, nh) = (((w as f64 * s) as u32).max(1), ((h as f64 * s) as u32).max(1));
-    let resized = resample(&buf, w as usize, h as usize, nw as usize, nh as usize, ch);
+    let ((nw, nh), resized) = if fits(w, h) { ((w, h), buf) } else {
+        let s = (max as f64 / (w as f64 * h as f64)).sqrt();
+        let (nw, nh) = (((w as f64 * s) as u32).max(1), ((h as f64 * s) as u32).max(1));
+        ((nw, nh), resample(&buf, w as usize, h as usize, nw as usize, nh as usize, ch))
+    };
     let mut out = Vec::new();
     match mime {
         "image/png" => {
@@ -204,21 +209,12 @@ pub fn resize(data: Vec<u8>, mime: &str, max: u32) -> Result<Vec<u8>, String> {
             }.map_err(|e| e.to_string())?;
         }
         "image/webp" => {
-            let enc = image_webp::WebPEncoder::new(&mut out);
-            match ch {
-                1 => {
-                    let rgb: Vec<u8> = resized.iter().flat_map(|&g| [g, g, g]).collect();
-                    enc.encode(&rgb, nw, nh, image_webp::ColorType::Rgb8)
-                }
-                2 => {
-                    let rgba: Vec<u8> = resized.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect();
-                    enc.encode(&rgba, nw, nh, image_webp::ColorType::Rgba8)
-                }
-                3 => enc.encode(&resized, nw, nh, image_webp::ColorType::Rgb8),
-                _ => enc.encode(&resized, nw, nh, image_webp::ColorType::Rgba8),
-            }.map_err(|e| e.to_string())?;
+            let color = match ch {
+                1 => image_webp::ColorType::L8, 2 => image_webp::ColorType::La8, 3 => image_webp::ColorType::Rgb8, _ => image_webp::ColorType::Rgba8
+            };
+            image_webp::WebPEncoder::new(&mut out).encode(&resized, nw, nh, color).map_err(|e| e.to_string())?;
         }
-        other => return Err(format!("unknown image format {other}")),
+        _ => unreachable!(),
     }
     Ok(out)
 }

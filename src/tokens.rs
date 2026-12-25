@@ -70,15 +70,20 @@ pub fn outputs(outs: &[Value]) -> u64 {
     }).sum()
 }
 
+fn att_tokens(atts: Option<&Map<String, Value>>) -> u64 { atts.into_iter().flat_map(|m| m.values()).filter_map(Value::as_object).map(bundle).sum() }
+
 /// `tokens` for `cell`: `source` always, `outputs` when the cell has them, and `attachments` when `atts`, the cell's attachments as `cells::stored_atts` finds them, has any
 pub fn cell(cell: &Value, atts: Option<&Map<String, Value>>) -> Value {
     let mut t = json!({"source": count(&text_str(&cell["source"]))});
     if let Some(outs) = cell["outputs"].as_array() { t["outputs"] = outputs(outs).into(); }
-    if let Some(atts) = atts.filter(|m| !m.is_empty()) { t["attachments"] = atts.values().filter_map(Value::as_object).map(bundle).sum::<u64>().into(); }
+    if let Some(atts) = atts.filter(|m| !m.is_empty()) { t["attachments"] = att_tokens(Some(atts)).into(); }
     t
 }
 
-/// The sum of `cell`'s token counts
-pub fn total(cell: &Value, atts: Option<&Map<String, Value>>) -> u64 {
-    self::cell(cell, atts).as_object().into_iter().flat_map(|t| t.values()).filter_map(Value::as_u64).sum()
+pub(crate) fn total_parts(cell: &Value, atts: Option<&Map<String, Value>>, include_outputs: bool) -> u64 {
+    let outs = if include_outputs { cell["outputs"].as_array().map_or(0, |o| outputs(o)) } else { 0 };
+    count(&text_str(&cell["source"])) + outs + att_tokens(atts)
 }
+
+/// The sum of `cell`'s token counts
+pub fn total(cell: &Value, atts: Option<&Map<String, Value>>) -> u64 { total_parts(cell, atts, true) }

@@ -130,8 +130,7 @@ fn count_tokens(text: &str) -> u64 { tokens::count(text) }
 #[pyfunction]
 fn image_parts(outputs: &str, caps_: &str) -> PyResult<String> {
     let outs: Vec<Value> = de(outputs)?;
-    let r = output::render(output::stored(&outs), output::RenderMode::Call);
-    Ok(ser(output::image_parts(&r.images, &caps(caps_)?)))
+    Ok(ser(output::stored_image_parts(&outs, &caps(caps_)?)))
 }
 
 fn result_json(r: output::ToolResult) -> String { ser(serde_json::json!({"output": r.output, "text": r.text, "full": r.full, "md": r.md})) }

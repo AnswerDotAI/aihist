@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use crate::Caps;
-use crate::media::{self, IMG_MIMES, text, xml_attr};
-use crate::{output, reply, tokens};
+use crate::media::{self, text, xml_attr};
+use crate::{output, reply};
 
 pub use rgapi::cell_refs as refs;
 
@@ -74,7 +74,9 @@ pub(crate) fn outputs(cell: &Value) -> &[Value] { cell["outputs"].as_array().map
 /// The first Markdown output of a prompt, before any history or display formatting.
 pub fn saved_reply(cell: &Value) -> String { outputs(cell).iter().find_map(|o| o.get("data")?.get("text/markdown")).map(text_str).unwrap_or_default() }
 
-fn rendered(cell: &Value) -> (Msg, Vec<(&'static str, String)>) {
+pub(crate) type RenderedCell = (Msg, Vec<(&'static str, String)>);
+
+pub(crate) fn rendered(cell: &Value) -> RenderedCell {
     let typ = kind(cell);
     let (out, images) = match typ {
         "code" => { let r = output::render(output::stored(outputs(cell)), output::RenderMode::Code); (r.text, r.images) }
@@ -125,12 +127,7 @@ async fn source_media(nb: &Value, cell: &Value, source: &str, caps: &Caps, ctx: 
 /// Referenced attachments, marked links, then code output images.
 pub async fn media(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
     let mut res = source_media(nb, cell, &content(cell), caps, ctx).await;
-    if cell["cell_type"] == "code" && !is_prompt(cell) {
-        for d in cell["outputs"].as_array().into_iter().flatten().filter_map(|o| o["data"].as_object()) {
-            let Some((mime, v)) = tokens::first_mime(d, &IMG_MIMES) else { continue; };
-            res.extend(media::output_item(mime, &text_str(v), caps));
-        }
-    }
+    if cell["cell_type"] == "code" && !is_prompt(cell) { res.extend(output::stored_image_parts(outputs(cell), caps)); }
     res
 }
 
@@ -141,12 +138,11 @@ pub fn shown(cell: &Value) -> bool {
 }
 
 /// Cell `cell` of notebook `nb` as a model reads it: its media, then its XML.
-pub async fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { msg_parts(nb, cell, caps, ctx).await.1 }
+pub async fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { parts_with(nb, cell, &rendered(cell), caps, ctx).await }
 
-pub(crate) async fn msg_parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> (Msg, Vec<Value>) {
-    let (m, images) = rendered(cell);
+pub(crate) async fn parts_with(nb: &Value, cell: &Value, (m, images): &RenderedCell, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
     let mut res = source_media(nb, cell, &m.content, caps, ctx).await;
-    res.extend(output::image_parts(&images, caps));
-    res.push(text(xml(cell, &m)));
-    (m, res)
+    res.extend(output::image_parts(images, caps));
+    res.push(text(xml(cell, m)));
+    res
 }
