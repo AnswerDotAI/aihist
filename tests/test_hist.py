@@ -23,7 +23,9 @@ def test_history():
     assert [len(t) if isinstance(t, list) else t for t in hist] == [3, 'x is 1.', 1, '<output result="pending" reason="incomplete"/>']
     assert hist[0][:2] == [f'<markdown id="{d.messages[0].id}">a note</markdown>', f'<code id="{d.messages[1].id}">x = 1<out>1</out></code>']
     # A prompt reads as an instruction and the prompt in an envelope. `plain` keeps the bare text.
-    assert hist[2][0] == task_tags('And $`x`?', d.messages[3].id) and dlg2hist(d, {}, plain=True)[2] == ['And $`x`?']
+    envelope = f'<instructions>Respond to the request in the `prompt` below.</instructions>\n<prompt sid="{d.messages[3].id}">And $`x`?</prompt>'
+    assert hist[2][0] == task_tags('And $`x`?', d.messages[3].id) == envelope
+    assert dlg2hist(d, {}, plain=True)[2] == ['And $`x`?']
     assert get_exprs(d.messages) == ['x'] and get_refs('use &`bash` and &`[python, bash]`') == ['bash', 'python']
     # `$` values make their own exchange, without the names that are undefined.
     recs = dict(x=dict(status='ok', data={'text/plain': '1'}, metadata=dict(type='int')), y=dict(status='error', ename='NameError', evalue='no y'))
@@ -33,7 +35,7 @@ def test_history():
     assert warning_tag('') is None and warning_tag('x is undefined') == '<system-reminder>**NB**: x is undefined</system-reminder>'
     # `build` takes a `Dialog` as well as a notebook, and gives the Responses input items that end with the prompt.
     items = build(d, d.messages[3].id)
-    assert [i['role'] for i in items] == ['user', 'assistant', 'user'] and items[-1]['content'][-1]['text'] == task_tags('And $`x`?', d.messages[3].id)
+    assert [i['role'] for i in items] == ['user', 'assistant', 'user'] and items[-1]['content'][-1]['text'] == envelope
     # An explicitly addressed skipped prompt contributes vars; earlier skipped prompts and non-prompt vars don't.
     d.messages[0].content += r' $`note_var` &`helper`'
     d.messages[1].content += r' $`code_var`'
