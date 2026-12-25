@@ -328,13 +328,13 @@ def merge_media(text: str, parts: list):
 
 
 def media_item(
-    media_type: str,      # Media kind (e.g. `'image'`, `'pdf'`, `'audio'`, `'video'`)
+    media_type: str,      # Source label in the media tag, e.g. `'variable'` or `'content'`
     media_id,             # Identifier string or callable `media_id(bytes) -> str`
     data,                 # Media bytes or zero-arg loader callable
     aim_info: dict,       # Model capabilities dict
     mime: str = None,     # Optional MIME type override
 ) -> list:
-    "Format media `data` as `[xml_tag, data]`, or `[media-unavailable tag]` when the model cannot read it."
+    "Return a tag and bytes (an `input_audio` part for audio), or one `<media-unavailable>` tag when the model cannot read the media."
     if callable(data):
         try: data = data()
         except (OSError, binascii.Error): data = None
