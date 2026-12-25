@@ -188,6 +188,13 @@ impl From<String> for ToolResult { fn from(text: String) -> Self { Self { output
 #[cfg(feature = "full")]
 pub fn image_parts(images: &[(&str, String)], caps: &Caps) -> Vec<Value> { images.iter().flat_map(|(mime, b64)| media::output_item(mime, b64, caps)).collect() }
 
+/// Model-input parts for the images in stored notebook `outs`.
+#[cfg(feature = "full")]
+pub fn stored_image_parts(outs: &[Value], caps: &Caps) -> Vec<Value> {
+    stored(outs).filter(|(t, _)| matches!(*t, "display_data" | "execute_result")).filter_map(|(_, o)| first_mime(o["data"].as_object()?, &IMG_MIMES))
+        .flat_map(|(mime, v)| media::output_item(mime, &text_str(v), caps)).collect()
+}
+
 /// A tool result from rendered output `text` and its `image_parts`. When `parts` holds no media, the result is the text, then each note. Otherwise it's the parts, then the text. `full` and `md` are `Rendered`'s flags.
 #[cfg(feature = "full")]
 pub fn merge(text: String, mut parts: Vec<Value>, full: bool, md: bool) -> ToolResult {

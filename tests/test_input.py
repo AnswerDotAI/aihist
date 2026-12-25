@@ -82,6 +82,10 @@ def test_dialog_cells(tmp_path):
     assert msgs[13].id not in sent and msgs[14].id in sent
     sent = json.dumps(build(nb(d), p.id, dict(max_input_tokens=3000)))
     assert msgs[19].id not in sent and msgs[20].id in sent
+    # Re-running a prompt with a large old reply must not charge the discarded reply against the history budget.
+    p.output = prompt_output('word '*4000)
+    sent = json.dumps(build(nb(d), p.id, dict(max_input_tokens=3000)))
+    assert msgs[20].id in sent and 'word '*200 not in sent
 
 def test_host_context():
     dlg = fixture()
