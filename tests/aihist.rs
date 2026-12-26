@@ -2,15 +2,25 @@
 #[cfg(feature = "full")] use serde_json::{Map, Value, json};
 #[cfg(feature = "full")] use std::io::Write;
 
-use aihist::output::keep_ends;
+use aihist::output::{RenderMode, keep_ends, render, stored};
 #[cfg(feature = "full")] use aihist::tokens::{IMG_TOKENS, PDF_PAGE_TOKENS, bundle, cell, count, pdf_pages};
 #[cfg(feature = "full")] use aihist::{dlg2md_nb, msg2md_in, msg2text, msgs2py};
 
 #[test]
 fn keep_ends_cuts_the_middle_at_char_boundaries() {
     assert_eq!(keep_ends("short".into(), 5, 5), "short");
+    assert_eq!(keep_ends("short".into(), usize::MAX, 1), "short");
     let kept = keep_ends("€ab€cd€".into(), 4, 5);
     assert_eq!(kept, "€a\n[4 bytes of output removed]\ncd€");
+}
+
+#[test]
+fn render_code_unwraps_only_valid_python_str_reprs() {
+    for (raw, want) in [(r"'plain'", "plain"), (r"'\x41\u00e9\U0001f600'", "Aé😀"), (r"'\x1'", r"'\x1'"), (r"'\x+1'", r"'\x+1'"), ("'a' + 'b'", "'a' + 'b'")]
+    {
+        let outs = [serde_json::json!({"output_type": "execute_result", "data": {"text/plain": raw}})];
+        assert_eq!(render(stored(&outs), RenderMode::Code).text, want);
+    }
 }
 
 #[cfg(feature = "full")]
@@ -57,7 +67,7 @@ fn markdown_text_and_python_exports() {
             {
                 "id": "n1", "cell_type": "markdown", "metadata": {},
                 "source": "# Results ![p](attachment:a.png)",
-                "attachments": {"a.png": {"image/png": "AAAA"}}
+                "attachments": {"a.png": {"image/png": "AA\nAA"}}
             }, {
                 "id": "c1", "cell_type": "code", "metadata": {"nbdev": {"export": "true"}},
                 "source": "x = 1",
@@ -84,6 +94,10 @@ fn markdown_text_and_python_exports() {
     assert_eq!(msgs2py(cells, false), "x = 1");
     let full = msgs2py(cells, true);
     assert!(full.contains("# --- Cell: p1 (prompt) ---") && full.contains("#> ok") && full.contains("# --- Assistant Response ---"));
+    assert!(aihist::export::is_exported(&json!({"cell_type": "code", "source": "\n%%time\n#| export\nx = 1"})));
+    assert!(!aihist::export::is_exported(&json!({"cell_type": "markdown", "source": "```python\n#| export\n```"})));
+    assert!(!aihist::export::is_exported(&json!({"cell_type": "code", "metadata": {"nbdev": {"export": false}}, "source": "x = 1"})));
+    assert!(!aihist::export::is_exported(&json!({"cell_type": "code", "metadata": {"nbdev": {"export": null}}, "source": "x = 1"})));
 }
 
 #[cfg(feature = "full")]
@@ -93,9 +107,9 @@ fn resize_scales_png_jpeg_and_webp_and_keeps_small_images() {
     let px_rgb: Vec<u8> = (0..16 * 12).flat_map(|i| [(i % 256) as u8, 80, 160]).collect();
     let px_luma: Vec<u8> = (0..16 * 12).map(|i| (i % 256) as u8).collect();
     let px_ga: Vec<u8> = px_luma.iter().flat_map(|&g| [g, 200]).collect();
-    let mk_png = |color, px: &[u8]| {
+    let mk_png = |w, h, color, px: &[u8]| {
         let mut out = Vec::new();
-        let mut enc = png::Encoder::new(&mut out, 16, 12);
+        let mut enc = png::Encoder::new(&mut out, w, h);
         enc.set_color(color);
         enc.set_depth(png::BitDepth::Eight);
         enc.write_header().unwrap().write_image_data(px).unwrap();
@@ -111,8 +125,8 @@ fn resize_scales_png_jpeg_and_webp_and_keeps_small_images() {
         }
         _ => image_webp::WebPDecoder::new(std::io::Cursor::new(out)).unwrap().dimensions(),
     };
-    let (png_bytes, png_gray, png_ga) =
-        (mk_png(png::ColorType::Rgba, &px_rgba), mk_png(png::ColorType::Grayscale, &px_luma), mk_png(png::ColorType::GrayscaleAlpha, &px_ga));
+    let (png_bytes, png_gray, png_ga) = (mk_png(16, 12, png::ColorType::Rgba, &px_rgba), mk_png(16, 12, png::ColorType::Grayscale, &px_luma),
+        mk_png(16, 12, png::ColorType::GrayscaleAlpha, &px_ga));
     let mut jpg_bytes = Vec::new();
     jpeg_encoder::Encoder::new(&mut jpg_bytes, 85).encode(&px_rgb, 16, 12, jpeg_encoder::ColorType::Rgb).unwrap();
     let mut webp_bytes = Vec::new();
@@ -128,6 +142,11 @@ fn resize_scales_png_jpeg_and_webp_and_keeps_small_images() {
         assert_eq!((aihist::media::detect_mime(&out), dims(mime, &out)), (Some(mime), want));
     }
     assert!(aihist::media::resize(b"not an image".to_vec(), "image/png", 48).is_err());
+    assert!(aihist::media::resize(png_bytes.clone(), "image/png", 0).is_err());
+    let wide = mk_png(160, 1, png::ColorType::Grayscale, &[0u8; 160]);
+    assert_eq!(dims("image/png", &aihist::media::resize(wide, "image/png", 48).unwrap()), (48, 1));
+    assert_eq!(aihist::media::ctext(&json!({"type": "output_text", "text": "ok"})), "ok");
+    assert_eq!(aihist::media::ctext(&aihist::media::part("audio/flac", b"fLaC")), "<media input_audio audio/flac>");
 }
 
 #[cfg(feature = "full")]
@@ -183,4 +202,13 @@ fn title_input_and_clean_title() {
     assert_eq!(aihist::clean_title("  \"foo/bar\\baz\t\n\x07qux\"  ").as_deref(), Some("foo bar baz qux"));
     assert_eq!(aihist::clean_title(&"a".repeat(90)).unwrap().len(), 80);
     assert_eq!((aihist::clean_title("  /\\ "), aihist::clean_title("\".hidden\""), aihist::clean_title("..")), (None, None, None));
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn inline_triple_backticks_do_not_swallow_tool_blocks() {
+    let reply = "```foo```\n\n```json {.tool}\n{\"id\":\"t1\",\"name\":\"py\",\"args\":{},\"result\":\"2\"}\n```\n";
+    assert!(
+        matches!(&aihist::reply::parse(reply)[..], [aihist::reply::Block::Text(t), aihist::reply::Block::Tool(c)] if t == "```foo```" && c.id == "t1" && c.result == "2")
+    );
 }

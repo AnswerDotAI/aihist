@@ -60,7 +60,7 @@ pub const TEXT_MAX: usize = 1 << 20;
 
 /// `text` without its middle when it's longer than `head + tail` bytes: the first `head` and the last `tail` bytes, cut at character boundaries, around a line giving the number of bytes removed.
 pub fn keep_ends(text: String, head: usize, tail: usize) -> String {
-    if text.len() <= head + tail { return text; }
+    if text.len() <= head.saturating_add(tail) { return text; }
     let (a, b) = (text.floor_char_boundary(head), text.ceil_char_boundary(text.len() - tail));
     let sep = if a > 0 { "\n" } else { "" };
     format!("{}{sep}[{} bytes of output removed]\n{}", &text[..a], b - a, &text[b..])
@@ -87,7 +87,12 @@ pub enum RenderMode { Mcp, Code, Call }
 
 /// Render kernel outputs as text and images. A single plain or Markdown result stands alone; otherwise tag each output with its kind and MIME type.
 /// Code and MCP unwrap a Python string repr. Only MCP caps traceback lines and wraps each full output in `𝍁…𝍁`.
-pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, mode: RenderMode) -> Rendered {
+pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, mode: RenderMode) -> Rendered { render_with(outs, mode, true) }
+
+#[cfg(feature = "full")]
+pub(crate) fn render_code_text(outs: &[Value]) -> String { render_with(stored(outs), RenderMode::Code, false).text }
+
+fn render_with<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, mode: RenderMode, with_images: bool) -> Rendered {
     let mcp = mode == RenderMode::Mcp;
     let mut texts: Vec<(&str, Option<&str>, String)> = vec![];
     let (mut images, mut full) = (vec![], false);
@@ -114,7 +119,7 @@ pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, mode: Render
                     if marked && mcp && !s.is_empty() { s = format!("𝍁{s}𝍁") }
                     texts.push((typ, Some(mime), s));
                 }
-                if let Some((mime, value)) = first_mime(data, &IMG_MIMES) { images.push((mime, text_str(value))) }
+                if with_images && let Some((mime, value)) = first_mime(data, &IMG_MIMES) { images.push((mime, text_str(value))) }
             }
             _ => {}
         }
@@ -138,9 +143,11 @@ pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, mode: Render
 /// The string that `s`, the repr of a Python `str`, shows; `None` when `s` is anything else
 fn py_str(s: &str) -> Option<String> {
     let q = s.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
-    let mut cs = s.strip_prefix(q)?.strip_suffix(q)?.chars();
-    let hex = |cs: &mut std::str::Chars<'_>, n: usize| char::from_u32(u32::from_str_radix(&cs.take(n).collect::<String>(), 16).ok()?);
-    let mut out = String::new();
+    let inner = s.strip_prefix(q)?.strip_suffix(q)?;
+    if !inner.contains(['\\', q]) { return Some(inner.to_owned()); }
+    let mut cs = inner.chars();
+    let hex = |cs: &mut std::str::Chars<'_>, n: usize| (0..n).try_fold(0u32, |acc, _| Some(acc * 16 + cs.next()?.to_digit(16)?)).and_then(char::from_u32);
+    let mut out = String::with_capacity(inner.len());
     while let Some(c) = cs.next() {
         if c == q { return None; }
         out.push(if c != '\\' { c } else {

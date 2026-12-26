@@ -1,9 +1,7 @@
 //! Export dialog cells as Markdown documents, plain-text parts, or Python scripts.
 
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
-use regex::Regex;
 use serde_json::Value;
-use std::sync::LazyLock;
 
 use crate::cells::{self, ai_fmt, kind, outputs, saved_reply, text_str, truthy};
 use crate::output::{render_md, render_outputs_ai, render_text};
@@ -14,21 +12,21 @@ const QUOTE_SET: &AsciiSet = &CONTROLS.add(b' ').add(b'!').add(b'"').add(b'#').a
     .add(b',').add(b':').add(b';').add(b'<').add(b'=').add(b'>').add(b'?').add(b'@').add(b'[').add(b'\\').add(b']').add(b'^').add(b'`').add(b'{').add(b'|')
     .add(b'}');
 
-static DIRECTIVE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*#\|\s*exports?\b").expect("valid regex"));
-
 fn quote_att(id: &str) -> String { utf8_percent_encode(id, QUOTE_SET).to_string() }
 
 /// Rewrite `attachment:` references in `text` as data URIs from `cell`'s stored attachments
 fn inline_atts(nb: Option<&Value>, cell: &Value, mut text: String) -> String {
+    if !text.contains("attachment:") { return text; }
     let atts = nb.and_then(|n| cells::stored_atts(n, cell)).or_else(|| cell["attachments"].as_object());
     let Some(atts) = atts else { return text; };
     for (id, by_mime) in atts {
         let Some((mime, data_v)) = by_mime.as_object().and_then(|m| m.iter().next()) else { continue; };
-        let b64 = text_str(data_v);
+        let b64: String = text_str(data_v).split_whitespace().collect();
         let uri = format!("data:{mime};base64,{b64}");
         let raw_ref = format!("attachment:{id}");
         let enc_ref = format!("attachment:{}", quote_att(id));
-        text = text.replace(&raw_ref, &uri).replace(&enc_ref, &uri);
+        text = text.replace(&raw_ref, &uri);
+        if enc_ref != raw_ref { text = text.replace(&enc_ref, &uri); }
     }
     text
 }
@@ -36,8 +34,17 @@ fn inline_atts(nb: Option<&Value>, cell: &Value, mut text: String) -> String {
 /// Whether `cell` carries an nbdev `export` or `exports` directive in metadata or source comments
 pub fn is_exported(cell: &Value) -> bool {
     let nbdev = &cell["metadata"]["nbdev"];
-    if nbdev.get("export").is_some() || nbdev.get("exports").is_some() { return true; }
-    DIRECTIVE_RE.is_match(&cells::content(cell))
+    let flag = |v: &Value| match v { Value::String(s) => s != "false", _ => truthy(v) };
+    if flag(&nbdev["export"]) || flag(&nbdev["exports"]) { return true; }
+    for line in cells::content(cell).lines() {
+        let s = line.trim_start();
+        if let Some(d) = s.strip_prefix('#').and_then(|s| s.trim_start().strip_prefix('|')).map(str::trim_start) {
+            if matches!(d.split(|c: char| c.is_whitespace() || c == ':').next(), Some("export" | "exports")) { return true; }
+            continue;
+        }
+        if !s.is_empty() && !s.starts_with("%%") { break; }
+    }
+    false
 }
 
 /// One cell as Markdown, resolving prompt/code attachments from `nb` when present; `None` for empty code

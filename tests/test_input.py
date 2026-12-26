@@ -2,7 +2,7 @@
 import base64, json, re
 from aidialog.dialog import Dialog, Attachment, prompt_output
 from aidialog.ipynb import write_ipynb
-from aidialog.msg_parts import InputAudio, Text, InputImage, ToolResponse, tool_text
+from aidialog.msg_parts import InputAudio, Text, InputImage, InputFile, ToolResponse, tool_text
 from aihist import _core, build, tool_result
 
 png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==')
@@ -123,8 +123,8 @@ def test_tool_results():
     marked = tool_result([out('execute_result', data={'text/markdown': '# Report'}) | dict(metadata=dict(full=True))])
     assert (marked.text, marked.md, marked.full) == ('# Report', True, True)
     audio = InputAudio('https://example.com/clip.flac', mime='audio/flac')
-    given = [Text('caption'), InputImage('data:image/png;base64,'+base64.b64encode(png).decode()), audio]
+    given = [Text('caption'), InputImage('data:image/png;base64,'+base64.b64encode(png).decode(), mime='image/png'), audio, InputFile('https://example.com/report.pdf')]
     outs = [out('execute_result', data=ToolResponse(given)._repr_mimebundle_())]
     tr = tool_result(outs, dict(input_modalities=[]))
-    assert [p.type for p in tr.text] == ['text', 'input_image', 'input_audio'] and tr.text[-1] == audio
+    assert tr.text == given
     assert json.loads(_core.tool_result(json.dumps(outs), '{}', False))['text'] == tool_text(tr.text)
