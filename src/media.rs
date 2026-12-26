@@ -137,6 +137,7 @@ fn resample(src: &[u8], w: usize, h: usize, nw: usize, nh: usize, ch: usize) -> 
 /// `data` with its area limited to `max` pixels, encoded as `mime`. Other media are unchanged.
 pub fn resize(data: Vec<u8>, mime: &str, max: u32) -> Result<Vec<u8>, String> {
     if !IMG_MIMES.contains(&mime) { return Ok(data); }
+    if max == 0 { return Err("max pixels must be > 0".into()); }
     let src_mime = detect_mime(&data).unwrap_or(mime);
     let fits = |w: u32, h: u32| u64::from(w) * u64::from(h) <= u64::from(max);
     let (buf, w, h, ch) = match src_mime {
@@ -153,7 +154,7 @@ pub fn resize(data: Vec<u8>, mime: &str, max: u32) -> Result<Vec<u8>, String> {
                 png::ColorType::Grayscale => 1, png::ColorType::GrayscaleAlpha => 2, png::ColorType::Rgb => 3, png::ColorType::Rgba => 4,
                 other => return Err(format!("unsupported png color type {other:?}"))
             };
-            (buf, w, h, ch)
+            (buf, info.width, info.height, ch)
         }
         "image/jpeg" => {
             use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
@@ -180,7 +181,7 @@ pub fn resize(data: Vec<u8>, mime: &str, max: u32) -> Result<Vec<u8>, String> {
     };
     let ((nw, nh), resized) = if fits(w, h) { ((w, h), buf) } else {
         let s = (max as f64 / (w as f64 * h as f64)).sqrt();
-        let (nw, nh) = (((w as f64 * s) as u32).max(1), ((h as f64 * s) as u32).max(1));
+        let (nw, nh) = (((w as f64 * s) as u32).clamp(1, max), ((h as f64 * s) as u32).clamp(1, max));
         ((nw, nh), resample(&buf, w as usize, h as usize, nw as usize, nh as usize, ch))
     };
     let mut out = Vec::new();
@@ -257,7 +258,7 @@ pub fn text(s: impl Into<String>) -> Value { json!({"type": "input_text", "text"
 /// a text part's text, or a compact tag such as `<media input_image image/png>`
 pub fn ctext(p: &Value) -> String {
     let typ = p["type"].as_str().unwrap_or_default();
-    if typ == "input_text" { return p["text"].as_str().unwrap_or_default().into(); }
+    if matches!(typ, "input_text" | "output_text") { return p["text"].as_str().unwrap_or_default().into(); }
     if let Some(mime) = p["mime"].as_str() { return format!("<media {typ} {mime}>"); }
     let url = ["image_url", "video_url", "file_data"].iter().find_map(|k| p[*k].as_str()).unwrap_or_default();
     match url.strip_prefix("data:").and_then(|u| u.split_once(';')) { Some((mime, _)) => format!("<media {typ} {mime}>"), None => format!("<media {typ}>") }

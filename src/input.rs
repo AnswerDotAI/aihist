@@ -7,7 +7,7 @@ use std::iter;
 use std::path::Path;
 
 use crate::Caps;
-use crate::cells::{Msg, RenderedCell, ai_fmt, content, envelope, is_prompt, kind, outputs, parts_with, rendered, shown, stored_atts, text_str, truthy};
+use crate::cells::{Msg, ai_fmt, content, envelope, is_prompt, kind, msg, outputs, parts_with, shown, stored_atts, text_str, truthy};
 use crate::media::{self, escape, text, xml_attr};
 use crate::{output, reply, tokens};
 
@@ -63,19 +63,19 @@ pub struct Turn { pub parts: Vec<Value>, pub reply: Option<String>, pub cache: b
 
 struct Entry { turn: Turn, tokens: u64 }
 
-struct Candidate { index: usize, tokens: u64, pinned: bool, boundary: bool, rendered: RenderedCell }
+struct Candidate { index: usize, tokens: u64, pinned: bool, boundary: bool, msg: Msg }
 
 impl Entry {
     /// A message of one text part, such as a tag that opens a CRAFT
     fn text(s: String) -> Entry { Entry { tokens: scaled(tokens::count(&s)), turn: Turn { parts: vec![text(s)], ..Default::default() } } }
 }
 
-async fn turn_with(nb: &Value, cell: &Value, r: RenderedCell, caps: &Caps, ctx: &media::Context<'_>) -> Turn {
-    Turn { parts: parts_with(nb, cell, &r, caps, ctx).await, reply: (r.0.typ == "prompt").then(|| ai_fmt(&r.0.out)), cache: false }
+async fn turn_with(nb: &Value, cell: &Value, m: Msg, caps: &Caps, ctx: &media::Context<'_>) -> Turn {
+    Turn { parts: parts_with(nb, cell, &m, caps, ctx).await, reply: (m.typ == "prompt").then(|| ai_fmt(&m.out)), cache: false }
 }
 
 /// One cell's model parts and its normalized saved reply, with complete call IDs.
-pub async fn turn(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Turn { turn_with(nb, cell, rendered(cell), caps, ctx).await }
+pub async fn turn(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Turn { turn_with(nb, cell, msg(cell), caps, ctx).await }
 
 /// Cell `cell` of notebook `nb` as a message.
 async fn entry(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Entry {
@@ -85,8 +85,8 @@ async fn entry(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) 
 /// Target cell entry, skipping a prompt's discarded saved reply and excluding its reply outputs from the fixed token budget.
 async fn target_entry(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Entry {
     let prompt = is_prompt(cell);
-    let r = if prompt { (Msg { typ: "prompt", content: content(cell), out: String::new() }, vec![]) } else { rendered(cell) };
-    Entry { turn: Turn { parts: parts_with(nb, cell, &r, caps, ctx).await, reply: None, cache: false },
+    let m = if prompt { Msg { typ: "prompt", content: content(cell), out: String::new() } } else { msg(cell) };
+    Entry { turn: Turn { parts: parts_with(nb, cell, &m, caps, ctx).await, reply: None, cache: false },
         tokens: scaled(tokens::total_parts(cell, stored_atts(nb, cell), !prompt)) }
 }
 
@@ -249,13 +249,12 @@ pub async fn build(p: &Prompt, ctx: &media::Context<'_>) -> Result<Vec<Value>, S
     last.push(target_entry(&p.nb, &all[at], caps, ctx).await);
     let (mut boundary, mut after_large) = (false, false);
     let hist = all[..at].iter().enumerate().filter_map(|(i, c)| {
-        let rendered = rendered(c);
-        let large = rendered.0.content.chars().count() + rendered.0.out.chars().count() > 20_000;
+        let m = msg(c);
+        let large = m.content.chars().count() + m.out.chars().count() > 20_000;
         boundary |= i % 10 == 0 || large || after_large;
         after_large = large;
         if !shown(c) { return None; }
-        let e =
-            Candidate { index: i, boundary, pinned: truthy(&c["metadata"]["pinned"]), tokens: scaled(tokens::total(c, stored_atts(&p.nb, c))), rendered };
+        let e = Candidate { index: i, boundary, pinned: truthy(&c["metadata"]["pinned"]), tokens: scaled(tokens::total(c, stored_atts(&p.nb, c))), msg: m };
         boundary = false;
         Some(e)
     }).collect();
@@ -263,7 +262,7 @@ pub async fn build(p: &Prompt, ctx: &media::Context<'_>) -> Result<Vec<Value>, S
     let budget = (caps.max_input_tokens.unwrap_or(WINDOW) as f64 * FILL) as u64;
     let (selected, dropped) = fit(hist, budget.saturating_sub(fixed));
     let mut entries: Vec<_> = pre.into_iter().map(|e| e.turn).collect();
-    for c in selected { entries.push(turn_with(&p.nb, &all[c.index], c.rendered, caps, ctx).await); }
+    for c in selected { entries.push(turn_with(&p.nb, &all[c.index], c.msg, caps, ctx).await); }
     if dropped > 0 {
         let notice = reminder(&format!("Notify the user if relevant: {dropped} older non-pinned dialog message(s) were omitted to fit the model context."));
         entries.push(Turn { parts: vec![text(notice)], ..Default::default() });

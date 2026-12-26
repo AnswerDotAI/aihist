@@ -34,7 +34,7 @@ pub fn fenced_blocks(s: &str) -> Vec<(&str, &str, usize, usize)> {
         let t = line.strip_suffix('\n').unwrap_or(line);
         let run = t.len() - t.trim_start_matches('`').len();
         match open {
-            None if run >= 3 => open = Some((run, t[run..].trim(), pos, pos + line.len())),
+            None if run >= 3 && !t[run..].contains('`') => open = Some((run, t[run..].trim(), pos, pos + line.len())),
             Some((fence, info, start, body)) if run >= fence && t[run..].trim().is_empty() => {
                 res.push((info, &s[body..pos], start, pos + line.len()));
                 open = None;
@@ -85,7 +85,7 @@ pub fn set_result(reply: &str, id: &str, result: &str) -> String {
         if info != TOOL_INFO { continue; }
         let Ok(mut d) = serde_json::from_str::<Value>(body) else { continue; };
         if d["id"] != id { continue; }
-        d["result"] = limit_text(result).into();
+        d["result"] = limit_text(result.into()).into();
         let nl = if reply[..end].ends_with('\n') { "\n" } else { "" };
         return format!("{}{}{nl}{}", &reply[..start], fenced(&serde_json::to_string_pretty(&d).expect("JSON serializes"), TOOL_INFO), &reply[end..]);
     }
@@ -167,7 +167,7 @@ pub fn items(blocks: &[Block]) -> Vec<Value> {
 /// Longest tool result a tool block stores, in characters. String arguments can be five times as long.
 const MX: usize = 5000;
 
-fn limit_text(text: &str) -> String { crate::output::keep_ends(text.into(), 0, crate::output::TEXT_MAX) }
+fn limit_text(text: String) -> String { crate::output::keep_ends(text, 0, crate::output::TEXT_MAX) }
 
 /// A saved reply's parts for replay as aidialog `msg2dict` messages.
 #[derive(Debug, Serialize)]
@@ -356,10 +356,10 @@ pub fn output(reply: &str) -> Vec<Value> {
 fn tool_block(c: &Call, text: &str) -> String {
     let text = if c.server && text.is_empty() { "Server tool call executed." } else { text };
     let args: Map<String, Value> = c.arguments.iter().map(|(k, v)| {
-        (k.clone(), match v { Value::String(s) => limit_text(&trunc_str(s, MX * 5, 10, true)).into(), v => v.clone() })
+        (k.clone(), match v { Value::String(s) => limit_text(trunc_str(s, MX * 5, 10, true)).into(), v => v.clone() })
     }).collect();
     let text = if c.full { text.to_string() } else { trunc_str(text, MX, 10, true) };
-    let mut d = json!({"id": c.id, "name": c.name, "args": args, "result": limit_text(&text)});
+    let mut d = json!({"id": c.id, "name": c.name, "args": args, "result": limit_text(text)});
     if c.server { d["server"] = true.into() }
     if c.md { d["md"] = true.into() }
     fenced(&serde_json::to_string_pretty(&d).expect("JSON serializes"), TOOL_INFO)

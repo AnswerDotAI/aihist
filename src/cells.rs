@@ -67,23 +67,16 @@ pub struct Msg {
 }
 
 /// `cell` as a dialog message. A prompt is a code cell with `solveit_ai` metadata, a `%%prompt` first line and its reply in a Markdown output.
-pub fn msg(cell: &Value) -> Msg { rendered(cell).0 }
+pub fn msg(cell: &Value) -> Msg {
+    let typ = kind(cell);
+    let out = match typ { "code" => output::render_code_text(outputs(cell)), "prompt" => saved_reply(cell), _ => String::new() };
+    Msg { typ, content: content(cell), out }
+}
 
 pub(crate) fn outputs(cell: &Value) -> &[Value] { cell["outputs"].as_array().map(Vec::as_slice).unwrap_or_default() }
 
 /// The first Markdown output of a prompt, before any history or display formatting.
 pub fn saved_reply(cell: &Value) -> String { outputs(cell).iter().find_map(|o| o.get("data")?.get("text/markdown")).map(text_str).unwrap_or_default() }
-
-pub(crate) type RenderedCell = (Msg, Vec<(&'static str, String)>);
-
-pub(crate) fn rendered(cell: &Value) -> RenderedCell {
-    let typ = kind(cell);
-    let (out, images) = match typ {
-        "code" => { let r = output::render(output::stored(outputs(cell)), output::RenderMode::Code); (r.text, r.images) }
-        "prompt" => (saved_reply(cell), vec![]), _ => (String::new(), vec![])
-    };
-    (Msg { typ, content: content(cell), out }, images)
-}
 
 /// A reply as the model's history holds it, as aidialog's `ai_fmt` gives it: trimmed, without the interruption line, and marked pending when empty
 pub fn ai_fmt(s: &str) -> String {
@@ -138,11 +131,11 @@ pub fn shown(cell: &Value) -> bool {
 }
 
 /// Cell `cell` of notebook `nb` as a model reads it: its media, then its XML.
-pub async fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { parts_with(nb, cell, &rendered(cell), caps, ctx).await }
+pub async fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { parts_with(nb, cell, &msg(cell), caps, ctx).await }
 
-pub(crate) async fn parts_with(nb: &Value, cell: &Value, (m, images): &RenderedCell, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
+pub(crate) async fn parts_with(nb: &Value, cell: &Value, m: &Msg, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
     let mut res = source_media(nb, cell, &m.content, caps, ctx).await;
-    res.extend(output::image_parts(images, caps));
+    if m.typ == "code" { res.extend(output::stored_image_parts(outputs(cell), caps)); }
     res.push(text(xml(cell, m)));
     res
 }

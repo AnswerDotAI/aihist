@@ -16,13 +16,13 @@ assert '3 km' in dlg2md(dlg)
 # - order: 1
 # - title: Model input and dialog conversion
 
-import ast, base64, binascii, hashlib, json, re
+import ast, binascii, hashlib, json, re
 from ast import literal_eval
 from collections import Counter
-from fastcore.utils import first, listify, rtoken_hex
+from fastcore.utils import first, from_data_url, listify, rtoken_hex
 from aidialog.dialog import Dialog, Attachment, code_output, sprompt, scode, snote
 from aidialog.ipynb import get_ipynb, msgs2ipynb
-from aidialog.msg_parts import Msg, Text, ToolUse, ToolResult, data_url, hist2fmt, mk_content, mk_part, resp_part
+from aidialog.msg_parts import Msg, Text, ToolUse, ToolResult, hist2fmt, from_resp_parts, mk_part, resp_part
 from . import _core
 from .reply import fmt2hist, write_reply
 
@@ -48,15 +48,11 @@ def _caps(aim_info): return json.dumps(_cdict(aim_info), default=str)
 
 def _data(p):
     "The bytes in Responses media part `p`'s data URL"
-    return base64.b64decode(data_url(p.get('image_url') or p.get('video_url') or p['file_data'])[1])
+    return from_data_url(p.get('image_url') or p.get('video_url') or p['file_data'])[0]
 
 def _content(parts):
     "Core parts as `mk_msgs` content: text, media bytes, or canonical audio parts"
     return [mk_part(**p) if p['type'] == 'input_audio' else p['text'] if p['type'] == 'input_text' else _data(p) for p in parts]
-
-def _parts(parts):
-    "Responses content parts from `_core` as aidialog `Part`s"
-    return [mk_content(o) for o in _content(parts)]
 
 def _vars(aim_info, recs):
     "The content of the variables turn for `eval` records `recs`, with media as bytes"
@@ -120,22 +116,24 @@ def count_tokens(text: str) -> int:
     return _core.count_tokens(text)
 
 
-def dlg2hist(
-    dlg,                 # `Dialog` or iterable of messages ending with a prompt
-    aim_info: dict,      # Model capabilities dict (such as `fastllm` model info)
-    plain: bool = False, # Render prompts as bare content without the serving envelope?
-) -> list: # Alternating `[user_parts, reply_str, ...]` turns
-    "Convert `dlg` into alternating user parts and saved reply strings."
-    msgs = dlg.messages if isinstance(dlg, Dialog) else dlg
-    cells = [(m, c) for m in msgs if _core.shown(c:=_cell(m))]
+def _turns(dlg, aim_info, plain):
+    cells = [(m, c) for m in dlg if _core.shown(c:=_cell(m))]
     if not cells or cells[-1][0].msg_type != sprompt: raise ValueError("dlg2hist requires the messages to end with a prompt")
     caps, entries = _caps(aim_info), []
     for m, cell in cells:
         turn = json.loads(_core.cell_turn(cell, caps, _path(m)))
         if plain and m.msg_type == sprompt: turn['parts'][-1]['text'] = m.content
         entries.append(turn)
-    grouped = json.loads(_core.group_turns(json.dumps(entries)))
-    return [t for e in grouped for t in (_content(e['parts']), e['reply'])]
+    return json.loads(_core.group_turns(json.dumps(entries)))
+
+
+def dlg2hist(
+    dlg,                 # `Dialog` or iterable of messages ending with a prompt
+    aim_info: dict,      # Model capabilities dict (such as `fastllm` model info)
+    plain: bool = False, # Render prompts as bare content without the serving envelope?
+) -> list: # Alternating `[user_parts, reply_str, ...]` turns
+    "Convert `dlg` into alternating user parts and saved reply strings."
+    return [t for e in _turns(dlg, aim_info, plain) for t in (_content(e['parts']), e['reply'])]
 
 
 """## Dialogs, chats, and Markdown
@@ -151,9 +149,9 @@ def dlg2chat(
 ) -> list[Msg]:
     "Convert `dlg` into canonical chat `Msg` objects with each reply's tool calls recovered as structured parts."
     msgs = []
-    for i, t in enumerate(dlg2hist(dlg, aim_info, plain=plain)):
-        if i % 2 == 0: msgs.append(Msg('user', [mk_content(o) for o in t]))
-        else: msgs += reply2chat(t)
+    for turn in _turns(dlg, aim_info, plain):
+        msgs.append(Msg('user', from_resp_parts(turn['parts'])))
+        msgs += reply2chat(turn['reply'])
     ids = Counter(p.id for m in msgs for p in m.content if isinstance(p, ToolUse))
     if dups := [i for i,n in ids.items() if n>1]: raise ValueError(f"duplicate tool call id(s): {', '.join(sorted(dups))}")
     return msgs
@@ -176,8 +174,7 @@ def chat2dlg(
         for p in u.content:
             if isinstance(p, Text): segs.append(p.text)
             elif p.type == 'input_image':
-                mime, data = data_url(p.text)
-                atts.append(Attachment(base64.b64decode(data), mime))
+                atts.append(Attachment(*from_data_url(p.text)))
                 segs.append(f'![](attachment:{atts[-1].id})')
             else: raise ValueError(f'unsupported user part: {p.type}')
         meta = getattr(u, 'meta', None) or {}
@@ -313,18 +310,18 @@ def tool_result(
     "Build a canonical `ToolResult` from notebook `outputs`, retaining Markdown and full-output flags."
     r = json.loads(_core.tool_result(json.dumps(outputs), _caps(aim_info), code))
     text = r['output']
-    return ToolResult(text=text if isinstance(text, str) else _parts(text), md=r['md'], full=r['full'])
+    return ToolResult(text=text if isinstance(text, str) else from_resp_parts(text), md=r['md'], full=r['full'])
 
 
 def output_parts(m, aim_info: dict = None) -> list:
     "Return message `m`'s output images as `Part`s (each `<media>` tag and image, or an unavailable note)."
-    return _parts(json.loads(_core.image_parts(json.dumps(m.output or []), _caps(aim_info))))
+    return from_resp_parts(json.loads(_core.image_parts(json.dumps(m.output or []), _caps(aim_info))))
 
 
 def merge_media(text: str, parts: list):
     "Combine output `text` and media `parts` into one tool result: a string when no media remains, else parts then text."
     out = json.loads(_core.merge(text, json.dumps([resp_part(p) for p in parts])))['output']
-    return out if isinstance(out, str) else _parts(out)
+    return out if isinstance(out, str) else from_resp_parts(out)
 
 
 def media_item(

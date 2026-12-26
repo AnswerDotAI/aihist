@@ -1,6 +1,6 @@
 //! The Python extension, `aihist._core`. JSON values cross as strings, which the `aihist` package encodes and decodes.
 
-use aihist::{Caps, cells, export, input, media, output, reply, tokens};
+use aihist::{cells, export, input, media, output, reply, tokens};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use serde_json::Value;
@@ -12,42 +12,33 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
 
 fn de<T: serde::de::DeserializeOwned>(s: &str) -> PyResult<T> { serde_json::from_str(s).map_err(|e| PyValueError::new_err(e.to_string())) }
 fn ser(v: impl serde::Serialize) -> String { serde_json::to_string(&v).expect("values serialize") }
-fn caps(s: &str) -> PyResult<Caps> { de(s) }
+fn with_media<T: Send>(py: Python<'_>, media_path: Option<PathBuf>, f: impl AsyncFnOnce(&media::Context<'_>) -> T + Send) -> T {
+    let path = media_path.unwrap_or_default();
+    py.detach(move || RUNTIME.block_on(f(&media::Context { http: &HTTP, root: None, path: &path })))
+}
 
 /// Responses input items for the prompt that `prompt`, an `input::Prompt` as JSON, describes
 #[pyfunction]
 #[pyo3(signature = (prompt, media_path=None))]
 fn build(py: Python<'_>, prompt: &str, media_path: Option<PathBuf>) -> PyResult<String> {
     let p: input::Prompt = de(prompt)?;
-    let path = media_path.unwrap_or_default();
-    py.detach(move || {
-        let ctx = media::Context { http: &HTTP, root: None, path: &path };
-        RUNTIME.block_on(input::build(&p, &ctx)).map(ser).map_err(PyValueError::new_err)
-    })
+    with_media(py, media_path, async move |ctx| input::build(&p, ctx).await.map(ser)).map_err(PyValueError::new_err)
 }
 
 /// The media cell `cell` shows a model: referenced attachments, marked links, then code output images
 #[pyfunction]
-#[pyo3(signature = (cell, caps_, media_path=None))]
-fn cell_media(py: Python<'_>, cell: &str, caps_: &str, media_path: Option<PathBuf>) -> PyResult<String> {
-    let (cell, caps) = (de(cell)?, caps(caps_)?);
-    let path = media_path.unwrap_or_default();
-    Ok(py.detach(move || {
-        let ctx = media::Context { http: &HTTP, root: None, path: &path };
-        ser(RUNTIME.block_on(cells::media(&Value::Null, &cell, &caps, &ctx)))
-    }))
+#[pyo3(signature = (cell, caps, media_path=None))]
+fn cell_media(py: Python<'_>, cell: &str, caps: &str, media_path: Option<PathBuf>) -> PyResult<String> {
+    let (cell, caps) = (de(cell)?, de(caps)?);
+    Ok(with_media(py, media_path, async move |ctx| ser(cells::media(&Value::Null, &cell, &caps, ctx).await)))
 }
 
 /// A cell's model parts and normalized saved reply.
 #[pyfunction]
-#[pyo3(signature = (cell, caps_, media_path=None))]
-fn cell_turn(py: Python<'_>, cell: &str, caps_: &str, media_path: Option<PathBuf>) -> PyResult<String> {
-    let (cell, caps) = (de(cell)?, caps(caps_)?);
-    let path = media_path.unwrap_or_default();
-    Ok(py.detach(move || {
-        let ctx = media::Context { http: &HTTP, root: None, path: &path };
-        ser(RUNTIME.block_on(input::turn(&Value::Null, &cell, &caps, &ctx)))
-    }))
+#[pyo3(signature = (cell, caps, media_path=None))]
+fn cell_turn(py: Python<'_>, cell: &str, caps: &str, media_path: Option<PathBuf>) -> PyResult<String> {
+    let (cell, caps) = (de(cell)?, de(caps)?);
+    Ok(with_media(py, media_path, async move |ctx| ser(input::turn(&Value::Null, &cell, &caps, ctx).await)))
 }
 
 /// Group cell contributions through their supplied replies, retaining the final reply.
@@ -101,13 +92,13 @@ fn is_nameerr(r: &str) -> PyResult<bool> { Ok(input::is_nameerr(&de(r)?)) }
 
 /// The content of the turn that gives a model the `$` values in `records`, and the expressions that name nothing
 #[pyfunction]
-fn vars(records: &str, caps_: &str) -> PyResult<String> { Ok(ser(input::vars(&de(records)?, &caps(caps_)?))) }
+fn vars(records: &str, caps: &str) -> PyResult<String> { Ok(ser(input::vars(&de(records)?, &de(caps)?))) }
 
 /// Model-input parts for one media item: its `<media>` tag and data, or a `<media-unavailable>` note
 #[pyfunction]
-#[pyo3(signature = (typ, id, data, caps_, mime=None))]
-fn media_item(typ: &str, id: &str, data: Option<Vec<u8>>, caps_: &str, mime: Option<&str>) -> PyResult<String> {
-    Ok(ser(media::item(typ, id, data.ok_or_else(|| "media data unavailable".into()), mime, &caps(caps_)?)))
+#[pyo3(signature = (typ, id, data, caps, mime=None))]
+fn media_item(typ: &str, id: &str, data: Option<Vec<u8>>, caps: &str, mime: Option<&str>) -> PyResult<String> {
+    Ok(ser(media::item(typ, id, data.ok_or_else(|| "media data unavailable".into()), mime, &de(caps)?)))
 }
 
 /// `data` of type `mime` with its area limited to `max` pixels
@@ -128,10 +119,7 @@ fn count_tokens(text: &str) -> u64 { tokens::count(text) }
 
 /// The model-input parts for the images in `outputs`, notebook outputs as JSON
 #[pyfunction]
-fn image_parts(outputs: &str, caps_: &str) -> PyResult<String> {
-    let outs: Vec<Value> = de(outputs)?;
-    Ok(ser(output::stored_image_parts(&outs, &caps(caps_)?)))
-}
+fn image_parts(outputs: &str, caps: &str) -> PyResult<String> { let outs: Vec<Value> = de(outputs)?; Ok(ser(output::stored_image_parts(&outs, &de(caps)?))) }
 
 fn result_json(r: output::ToolResult) -> String { ser(serde_json::json!({"output": r.output, "text": r.text, "full": r.full, "md": r.md})) }
 
@@ -142,10 +130,10 @@ fn merge(text: String, parts: &str, full: bool, md: bool) -> PyResult<String> { 
 
 /// The result of a tool call from its notebook `outputs`, as `{output, text, full, md}`. `code` is true when the tool ran code, so a lone `str` repr reads as the string.
 #[pyfunction]
-#[pyo3(signature = (outputs, caps_, code=false))]
-fn tool_result(outputs: &str, caps_: &str, code: bool) -> PyResult<String> {
+#[pyo3(signature = (outputs, caps, code=false))]
+fn tool_result(outputs: &str, caps: &str, code: bool) -> PyResult<String> {
     let outs: Vec<Value> = de(outputs)?;
-    Ok(result_json(output::tool_result(output::stored(&outs), &caps(caps_)?, code)))
+    Ok(result_json(output::tool_result(output::stored(&outs), &de(caps)?, code)))
 }
 
 /// The prose and tool calls of saved reply `text`, as blocks
