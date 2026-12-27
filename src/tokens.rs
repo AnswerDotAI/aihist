@@ -5,14 +5,13 @@ use serde_json::{Map, Value, json};
 use std::io::Read;
 use std::sync::LazyLock;
 
-use crate::cells::text_str;
-use crate::output::strip_ansi;
+use nbmini::{output::strip_ansi, text_str};
 
 /// Tokens charged per raster image, whatever its size
 pub const IMG_TOKENS: u64 = 1200;
 /// Tokens charged per PDF page
 pub const PDF_PAGE_TOKENS: u64 = 2663;
-pub use crate::output::{TEXT_MIMES, first_mime};
+pub use nbmini::output::{TEXT_MIMES, first_mime};
 
 /// Approximate tokens in `text`, within about 20% of o200k for most notebook cells. A run of ASCII alphanumerics counts one token up to 12 chars; longer runs count `len/1.7` with a digit in them (hex, base64, hashes) and `len/5` without; digit-only runs count `len/3`. Any other non-space character counts one, a run of the same character once.
 pub fn count(text: &str) -> u64 {

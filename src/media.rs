@@ -2,7 +2,7 @@
 
 use base64::Engine;
 use serde_json::{Value, json};
-use std::{collections::{HashMap, HashSet}, path::Path};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}};
 
 use crate::Caps;
 
@@ -22,6 +22,26 @@ pub fn remote_urls(refs: impl IntoIterator<Item = String>) -> Vec<String> {
     refs.into_iter().filter(|u| is_remote(u) && seen.insert(u.clone())).collect()
 }
 
+fn realpath(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    use std::path::Component::{CurDir, ParentDir, RootDir};
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let mut path = root.clone();
+    for part in Path::new(rel).components() {
+        match part {
+            RootDir | CurDir => (),
+            ParentDir => { path.pop(); }
+            part => {
+                path.push(part);
+                match path.canonicalize() {
+                    Ok(real) => path = real, Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => (), Err(e) => return Err(e.to_string())
+                }
+            }
+        }
+        if !path.starts_with(&root) { return Err("path escapes the served root".into()); }
+    }
+    Ok(path)
+}
+
 /// Read a base64 data URL, prefetched HTTP(S) URL or notebook-relative file. A gateway root enables its `/static/` namespace and checked filesystem access; without one, ordinary absolute paths retain their meaning.
 pub fn load(reference: &str, ctx: &Context<'_>) -> Result<Vec<u8>, String> {
     if reference.starts_with("data:") {
@@ -38,7 +58,7 @@ pub fn load(reference: &str, ctx: &Context<'_>) -> Result<Vec<u8>, String> {
                 if Path::new(local.as_ref()).is_absolute() { return Err("use /static/ or a dialog-relative media path".into()); }
                 ctx.path.parent().unwrap_or(Path::new("")).join(local.as_ref())
             };
-            crate::paths::realpath(root, &path.to_string_lossy())?
+            realpath(root, &path.to_string_lossy())?
         }
         None => ctx.path.parent().unwrap_or(Path::new("")).join(local.as_ref()),
     };
@@ -47,7 +67,7 @@ pub fn load(reference: &str, ctx: &Context<'_>) -> Result<Vec<u8>, String> {
 
 /// Largest image area, in pixels, sent to a model: four OpenAI high-detail tiles
 pub const IM_MAX: u32 = 768 * 768;
-pub use crate::output::IMG_MIMES;
+pub use nbmini::output::IMG_MIMES;
 /// The note for media of a type the model can't read, with `{mime}` standing for the type
 pub const UNSUPPORTED: &str =
     "An unsupported media type was included in the context: {mime}. Please instruct the user to switch to a model that supports this media type.";
@@ -212,7 +232,7 @@ pub fn resize(data: Vec<u8>, mime: &str, max: u32) -> Result<Vec<u8>, String> {
             match ch {
                 1 => enc.encode(&resized, jw, jh, jpeg_encoder::ColorType::Luma),
                 2 => {
-                    let luma: Vec<u8> = resized.chunks_exact(2).map(|p| p[0]).collect();
+                    let luma: Vec<u8> = resized.iter().step_by(2).copied().collect();
                     enc.encode(&luma, jw, jh, jpeg_encoder::ColorType::Luma)
                 }
                 3 => enc.encode(&resized, jw, jh, jpeg_encoder::ColorType::Rgb),
@@ -299,7 +319,7 @@ pub fn item(typ: &str, id: &str, data: Result<Vec<u8>, String>, mime: Option<&st
         known = Some(mime);
         if text_file(mime) {
             let source = std::str::from_utf8(&data).map_err(|_| "text file is not valid UTF-8")?;
-            if source.len() > crate::output::TEXT_MAX { return Err("text file exceeds the input text limit; read selected sections with a tool".into()); }
+            if source.len() > nbmini::output::TEXT_MAX { return Err("text file exceeds the input text limit; read selected sections with a tool".into()); }
             return Ok(vec![text(format!("<file{}{}>{}</file>", xml_attr("name", id), xml_attr("mime", mime), escape(source)))]);
         }
         if !supported(mime, caps) { return Err(UNSUPPORTED.replace("{mime}", mime)); }

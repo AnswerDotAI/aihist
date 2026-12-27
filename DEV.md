@@ -11,18 +11,17 @@ ship-rs-build
 
 ## Layout
 
-The root package is a pure Rust crate, published to crates.io. Rust users who depend on it never build PyO3. `default = ["full"]` enables all modules; `default-features = false` exposes `output` (core `render`/`strip_ansi`/`keep_ends`/MIME helpers) and `paths` (`realpath`) with only `serde_json`. Its modules are:
+The root package is a pure Rust crate, published to crates.io. Rust users who depend on it never build PyO3. Generic nbformat/output/directive helpers come from `nbmini`. `default = ["full"]` enables all modules; `default-features = false` is WASM-safe (only `nbmini`, `percent-encoding`, `serde`, `serde_json`, with no `regex` or image codecs) and exposes `cells`, `export`, `output` (`ToolResult`, plus `normalize_text_latex` and `stored`), and `reply`, plus root re-exports `dlg2md`, `dlg2md_nb`, `msg2md`, `msg2md_in`, `msg2text`, `msgs2py`, `fmt_tools`, `tool_md`, and `usage_md`. Its modules are:
 
-- `cells`: one notebook cell as a dialog message, and as a model reads it
+- `cells`: one notebook cell as a dialog message, sigil `refs`/`CellRefs`, attachment homing (`stored_atts`, `home_atts`, `unhome_atts`), and (with `full`) model XML/media parts
 - `export`: Markdown documents (`msg2md`, `dlg2md`), plain-text message parts (`msg2text`), and Python scripts (`msgs2py`)
-- `input`: a prompt's model input, with the examples, CRAFTs, `$` values and warnings that a host supplies
-- `output`: code outputs and tool results as a model reads them
-- `media`: linked-media loading, MIME detection, resizing images, and media tags
-- `paths`: checked filesystem resolution shared with gateway file access
-- `tokens`: approximate token counts
+- `input` (`full`): a prompt's model input, with the examples, CRAFTs, `$` values and warnings that a host supplies
+- `output`: `ToolResult`, `normalize_text_latex`/`stored` re-exports, and (with `full`) tool-response media merging
+- `media` (`full`): linked-media loading (with checked root path resolution), MIME detection, resizing images, and media tags
+- `tokens` (`full`): approximate token counts
 - `reply`: reading, writing and formatting saved replies (`fmt_tools`, `tool_md`, `usage_md`)
 
-`output::render` distinguishes `RenderMode::Code` (cell and tool executions), `Call` (named tool calls) and `Mcp` (Jupygate's MCP endpoint). Only MCP encloses the text of individual `metadata.full` outputs in `𝍁…𝍁`. Notebook tools keep the text and the result's `full` flag separate.
+`nbmini::output::render` distinguishes `RenderMode::Code` (cell and tool executions), `Call` (named tool calls) and `Mcp` (Jupygate's MCP endpoint). Only MCP encloses the text of individual `metadata.full` outputs in `𝍁…𝍁`. Notebook tools keep the text and the result's `full` flag separate.
 
 The Python extension is the `py` package. It depends on the root crate, is never published, and maturin builds it through `[tool.maturin].manifest-path`. Its functions take and return JSON as strings. The `aihist` Python package in `python/` converts aidialog objects to that JSON and back, in `aihist.reply` and `aihist.hist`. `tests/*.py` tests the Python API, and `cargo test` runs the crate's unit tests.
 

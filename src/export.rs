@@ -3,9 +3,10 @@
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde_json::Value;
 
-use crate::cells::{self, ai_fmt, kind, outputs, saved_reply, text_str, truthy};
-use crate::output::{render_md, render_outputs_ai, render_text};
-use crate::reply::{TOOL_INFO, USAGE_INFO, fenced_ch, fmt_tools, strip_blocks};
+use nbmini::{directives::is_exported, output::{fenced, render_md, render_outputs_ai, render_text}, text_str};
+
+use crate::cells::{self, ai_fmt, kind, outputs, saved_reply, truthy};
+use crate::reply::{TOOL_INFO, USAGE_INFO, fmt_tools, strip_blocks};
 
 /// Characters encoded by Python's `urllib.parse.quote(s)` (default `safe='/'`)
 const QUOTE_SET: &AsciiSet = &CONTROLS.add(b' ').add(b'!').add(b'"').add(b'#').add(b'$').add(b'%').add(b'&').add(b'\'').add(b'(').add(b')').add(b'*').add(b'+')
@@ -31,50 +32,15 @@ fn inline_atts(nb: Option<&Value>, cell: &Value, mut text: String) -> String {
     text
 }
 
-fn parse_directive(line: &str) -> Option<(&str, &str)> {
-    let d = line.trim_start().strip_prefix('#')?.trim_start().strip_prefix('|')?.trim();
-    let end = d.find(|c: char| c.is_whitespace() || c == ':').unwrap_or(d.len());
-    let v = d[end..].trim_start();
-    Some((&d[..end], v.strip_prefix(':').unwrap_or(v).trim()))
-}
-
-/// Strip leading `#|` directives and blank lines from `source`, returning `(remaining, directives)`.
-pub fn strip_directives(source: &str) -> (String, serde_json::Map<String, Value>) {
-    let (mut text, mut dirs, mut leading) = (String::new(), serde_json::Map::new(), true);
-    for line in source.split_inclusive('\n') {
-        if leading {
-            if let Some((k, v)) = parse_directive(line) { if !k.is_empty() { dirs.insert(k.into(), if v.is_empty() { "true" } else { v }.into()); } continue; }
-            let s = line.trim_start();
-            if s.is_empty() { continue; }
-            leading = s.starts_with("%%");
-        }
-        text.push_str(line);
-    }
-    (text, dirs)
-}
-
-/// Whether `cell` carries an nbdev `export` or `exports` directive in metadata or source comments
-pub fn is_exported(cell: &Value) -> bool {
-    let nbdev = &cell["metadata"]["nbdev"];
-    let flag = |v: &Value| match v { Value::String(s) => s != "false", _ => truthy(v) };
-    if flag(&nbdev["export"]) || flag(&nbdev["exports"]) { return true; }
-    for line in cells::content(cell).lines() {
-        if let Some((k, _)) = parse_directive(line) { if matches!(k, "export" | "exports") { return true; } continue; }
-        let s = line.trim_start();
-        if !s.is_empty() && !s.starts_with("%%") { break; }
-    }
-    false
-}
-
 /// One cell as Markdown, resolving prompt/code attachments from `nb` when present; `None` for empty code
 pub fn msg2md_in(nb: Option<&Value>, cell: &Value, language: &str, weave: bool) -> Option<String> {
     match kind(cell) {
         "note" => Some(inline_atts(nb, cell, cells::content(cell))),
-        "raw" => Some(fenced_ch(&cells::content(cell), "", '`')),
+        "raw" => Some(fenced(&cells::content(cell), "", '`')),
         "prompt" => {
-            let mut parts = vec![fenced_ch(&inline_atts(nb, cell, cells::content(cell)), " prompt", ':')];
+            let mut parts = vec![fenced(&inline_atts(nb, cell, cells::content(cell)), " prompt", ':')];
             let reply = saved_reply(cell);
-            if !reply.trim().is_empty() { parts.push(fenced_ch(&inline_atts(nb, cell, fmt_tools(&reply)), " reply", ':')); }
+            if !reply.trim().is_empty() { parts.push(fenced(&inline_atts(nb, cell, fmt_tools(&reply)), " reply", ':')); }
             Some(parts.join("\n\n"))
         }
         _ => {
@@ -82,9 +48,9 @@ pub fn msg2md_in(nb: Option<&Value>, cell: &Value, language: &str, weave: bool) 
             if weave { let text = render_text(outs, false, false); return (!text.is_empty()).then_some(text); }
             let mut parts = Vec::new();
             let source = cells::content(cell);
-            if !source.trim().is_empty() { parts.push(fenced_ch(&source, language, '`')); }
+            if !source.trim().is_empty() { parts.push(fenced(&source, language, '`')); }
             let rendered = render_md(outs, true);
-            if !rendered.is_empty() { parts.push(fenced_ch(&rendered, " output", ':')); }
+            if !rendered.is_empty() { parts.push(fenced(&rendered, " output", ':')); }
             (!parts.is_empty()).then(|| parts.join("\n\n"))
         }
     }

@@ -7,9 +7,11 @@ use std::iter;
 use std::path::Path;
 
 use crate::Caps;
-use crate::cells::{Msg, ai_fmt, content, envelope, is_prompt, kind, links, msg, outputs, parts_with, shown, stored_atts, text_str, truthy};
+use nbmini::text_str;
+
+use crate::cells::{CellRefs, Msg, ai_fmt, content, envelope, is_prompt, kind, links, msg, outputs, parts_with, refs as cell_refs, shown, stored_atts, truthy};
 use crate::media::{self, escape, text, xml_attr};
-use crate::{output, reply, tokens};
+use crate::{reply, tokens};
 
 /// How many more tokens than `tokens::count` other providers' tokenizers may find
 const ALLOWANCE: f64 = 1.4;
@@ -74,12 +76,12 @@ pub fn turn(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> 
 }
 
 /// Sorted unique references from shown preceding cells, the addressed prompt, and every CRAFT cell, before fitting.
-pub fn references(nb: &Value, prompt: &str, crafts: &[Craft]) -> Result<rgapi::CellRefs, String> {
+pub fn references(nb: &Value, prompt: &str, crafts: &[Craft]) -> Result<CellRefs, String> {
     let cells = nb["cells"].as_array().ok_or("the notebook has no cells")?;
     let at = cells.iter().position(|c| c["id"] == prompt).ok_or_else(|| format!("no prompt cell {prompt}"))?;
-    let mut refs = rgapi::CellRefs::default();
+    let mut refs = CellRefs::default();
     for c in cells[..at].iter().filter(|c| shown(c)).chain(cells.get(at)).chain(crafts.iter().flat_map(|c| c.nb["cells"].as_array().into_iter().flatten())) {
-        let r = rgapi::cell_refs(c);
+        let r = cell_refs(c);
         refs.vars.extend(r.vars);
         refs.cmds.extend(r.cmds);
         refs.tools.extend(r.tools);
@@ -349,7 +351,7 @@ pub fn title_input(cells: &[Value]) -> Option<String> {
     for cell in cells {
         let src = content(cell);
         if !src.trim().is_empty() { text.push(format!("{}: {src}", kind(cell))); }
-        let out = output::render_text(outputs(cell), false, false);
+        let out = nbmini::output::render_text(outputs(cell), false, false);
         if !out.trim().is_empty() { text.push(format!("Output: {out}")); }
     }
     (!text.is_empty()).then(|| text.join("\n\n").chars().take(8000).collect())
