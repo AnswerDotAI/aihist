@@ -2,24 +2,34 @@
 
 use base64::Engine;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::{HashMap, HashSet}, path::Path};
 
 use crate::Caps;
 
-/// The HTTP client, notebook filename and optional gateway root used to read linked media.
-pub struct Context<'a> { pub http: &'a reqwest::Client, pub root: Option<&'a Path>, pub path: &'a Path }
+/// Prefetched remote `http(s)://` media payloads (bytes or fetch error) keyed by URL.
+pub type Fetched = HashMap<String, Result<Vec<u8>, String>>;
 
-/// Read a base64 data URL, HTTP(S) URL or notebook-relative file. A gateway root enables its `/static/` namespace and checked filesystem access; without one, ordinary absolute paths retain their meaning.
-pub async fn load(reference: &str, ctx: &Context<'_>) -> Result<Vec<u8>, String> {
+/// Notebook filename, optional gateway served root, and prefetched remote media used to read linked `#ai` media.
+#[derive(Copy, Clone)]
+pub struct Context<'a> { pub root: Option<&'a Path>, pub path: &'a Path, pub fetched: &'a Fetched }
+
+/// Whether `reference` is an `http://` or `https://` URL.
+pub fn is_remote(reference: &str) -> bool { reference.starts_with("http://") || reference.starts_with("https://") }
+
+/// Deduplicated `http(s)://` URLs from `refs`, in first-seen order.
+pub fn remote_urls(refs: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    refs.into_iter().filter(|u| is_remote(u) && seen.insert(u.clone())).collect()
+}
+
+/// Read a base64 data URL, prefetched HTTP(S) URL or notebook-relative file. A gateway root enables its `/static/` namespace and checked filesystem access; without one, ordinary absolute paths retain their meaning.
+pub fn load(reference: &str, ctx: &Context<'_>) -> Result<Vec<u8>, String> {
     if reference.starts_with("data:") {
         let (header, data) = reference.split_once(',').ok_or("invalid data URL")?;
         if !header.split(';').any(|p| p == "base64") { return Err("media data URL must be base64".into()); }
         return decode(data);
     }
-    if reference.starts_with("http://") || reference.starts_with("https://") {
-        let res = ctx.http.get(reference).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?;
-        return res.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string());
-    }
+    if is_remote(reference) { return ctx.fetched.get(reference).cloned().unwrap_or_else(|| Err(format!("remote media not fetched: {reference}"))); }
     let raw = reference.split('?').next().unwrap_or(reference);
     let local = percent_encoding::percent_decode_str(raw).decode_utf8().map_err(|e| e.to_string())?;
     let path = match ctx.root {

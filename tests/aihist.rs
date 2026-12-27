@@ -54,6 +54,9 @@ fn media_charge_by_constant() {
     let pdf = STANDARD.encode(b"%PDF-1.4 << /Type /Pages /Count 2 >>");
     let data: Map<String, Value> = serde_json::from_value(json!({"application/pdf": pdf})).unwrap();
     assert_eq!(bundle(&data), 2 * PDF_PAGE_TOKENS);
+    let wrapped = format!("{}\n{}", &pdf[..8], &pdf[8..]);
+    let data: Map<String, Value> = serde_json::from_value(json!({"application/pdf": wrapped})).unwrap();
+    assert_eq!(bundle(&data), 2 * PDF_PAGE_TOKENS);
     let cell_v = json!({"id": "c", "cell_type": "markdown", "source": "# hi"});
     assert_eq!(cell(&cell_v, None), json!({"source": 2}));
 }
@@ -89,6 +92,9 @@ fn markdown_text_and_python_exports() {
     assert_eq!(msg2md_in(Some(&nb), &nb["cells"][1], "python", true).as_deref(), Some("ok\n"));
     assert_eq!(msg2text(&nb["cells"][1], "output").unwrap(), "ok\n");
     assert_eq!(msg2text(&nb["cells"][2], "output").unwrap(), "Before.\n\n\nDone. ![](attachment:reply%20plot.png)");
+    let bad_mimes = [json!({"output_type": "display_data", "data": {"text/html": [""], "text/markdown": 1, "text/plain": "ok"}})];
+    assert_eq!((aihist::output::render_text(&bad_mimes, true, false), render(stored(&bad_mimes), RenderMode::Code).text), ("ok".into(), "ok".into()));
+    assert_eq!(aihist::cells::prompt("p1", "Check").get("execution_count"), Some(&Value::Null));
     assert!(msg2text(&nb["cells"][1], "bad").is_err());
     let cells = nb["cells"].as_array().unwrap();
     assert_eq!(msgs2py(cells, false), "x = 1");
@@ -98,6 +104,8 @@ fn markdown_text_and_python_exports() {
     assert!(!aihist::export::is_exported(&json!({"cell_type": "markdown", "source": "```python\n#| export\n```"})));
     assert!(!aihist::export::is_exported(&json!({"cell_type": "code", "metadata": {"nbdev": {"export": false}}, "source": "x = 1"})));
     assert!(!aihist::export::is_exported(&json!({"cell_type": "code", "metadata": {"nbdev": {"export": null}}, "source": "x = 1"})));
+    let (stripped, dirs) = aihist::export::strip_directives("\n#| export\n#| default_exp: core\n#|\n%%time\nx = 1\n");
+    assert_eq!((stripped.as_str(), dirs["export"].as_str(), dirs["default_exp"].as_str()), ("%%time\nx = 1\n", Some("true"), Some("core")));
 }
 
 #[cfg(feature = "full")]
@@ -182,6 +190,7 @@ fn apply_event_updates_reply_and_usage() {
             r.usage.cache_creation_tokens, r.usage.reasoning_tokens, r.usage.web_search_requests, r.usage.cost, r.usage.balance
         ), ("m", 3, 2, 5, 1, 4, 6, 1, 0.25, Some(9.5))
     );
+    assert_eq!(r.usage.to_json(), done["response"]["usage"]);
     let ev = json!({"type": "response.incomplete", "response": {"incomplete_details": {"reason": "content_filter"}}});
     let inc = r.apply_event(&ev).unwrap();
     assert!(inc.response.is_some() && inc.shown.contains("content filter"));
@@ -211,4 +220,21 @@ fn inline_triple_backticks_do_not_swallow_tool_blocks() {
     assert!(
         matches!(&aihist::reply::parse(reply)[..], [aihist::reply::Block::Text(t), aihist::reply::Block::Tool(c)] if t == "```foo```" && c.id == "t1" && c.result == "2")
     );
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn prepare_and_append_turn_normalize_ids() {
+    use aihist::{input::{Exchange, Prepared}, media::text, reply};
+    let tid = format!("call_{}", "x".repeat(70));
+    let used = &tid[..64];
+    let call = |id: &str| format!("```json {{.tool}}\n{{\"id\":\"{id}\",\"name\":\"exec\",\"args\":{{}},\"result\":\"ok\"}}\n```");
+    let mut prep = Prepared { system: Some("sys".into()), exchanges: vec![
+        Exchange { parts: vec![text("a")], reply: Some(reply::parse(&call(used))), cache: false }, Exchange { parts: vec![text("b")], ..Default::default() },
+    ] };
+    prep.append_turn(&call(&tid), vec![text("subtask")]);
+    let items = prep.into_responses();
+    let want = format!("{}_2", &tid[..62]);
+    let ids = |t: &str| items.iter().filter(|i| i["type"] == t).filter_map(|i| i["call_id"].as_str()).collect::<Vec<_>>();
+    assert_eq!((ids("function_call"), ids("function_call_output")), (vec![used, want.as_str()], vec![used, want.as_str()]));
 }

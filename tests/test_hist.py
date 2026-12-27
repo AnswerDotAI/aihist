@@ -54,6 +54,8 @@ def test_chats_and_dialogs():
     assert [(m.role, len(m.content)) for m in chat] == [('user', 1), ('assistant', 1), ('tool', 1), ('assistant', 1), ('tool', 1), ('assistant', 1)]
     back = chat2dlg(chat, 'seq round-trip')
     assert back.messages[0].content == 'Two steps.' and back.messages[0].id == d.messages[0].id and dlg2chat(back) == chat
+    inter = chat2dlg([Msg('user', [Text('Q1')]), Msg('assistant', [Text('A1')]), Message('x = 1'), Msg('assistant', [Text('A2')])], 'inter')
+    assert [(m.msg_type, m.content, m.ai_res if m.msg_type=='prompt' else '') for m in inter.messages] == [('prompt', 'Q1', 'A1'), ('code', 'x = 1', ''), ('prompt', '', 'A2')]
     # Full exports keep IDs and the final reply; model input alone applies its existing 64-character normalization.
     items = json.loads(_core.turns(json.dumps([cell_turn(p)])))
     assert next(i['call_id'] for i in items if i['type']=='function_call') == tid and items[-1]['content'][0]['text']=='Done.'
@@ -64,6 +66,7 @@ def test_chats_and_dialogs():
     dup.mk_message('Run.', msg_type='prompt', output=f"{tool('c1', 'a', '1')}\n\n{tool('c1', 'b', '2')}\n\n{tool(tid+'a', 'c', '3')}\n\n{tool(tid+'b', 'd', '4')}")
     reply = dup.messages[0].ai_res
     assert [m.content[0].text for m in reply2chat(reply) if m.role=='tool'] == ['1','2','3','4']
+    assert reply2chat(reply)[-1].role == 'tool' and reply2chat(reply+'\n\n.')[-1].content[0].text == '.'
     assert [msg2text(m, 'output') for m in reply2dlg(dup.messages[0]).messages if m.msg_type=='code'] == ['1','2','3','4']
     dtgt = dup.mk_message('Next.', msg_type='prompt')
     built = build(dup, dtgt.id)
@@ -78,6 +81,9 @@ def test_chats_and_dialogs():
     assert dlg2reply(sub) == pm.ai_res
     sub.messages[1].output = code_output("'hello'")
     assert json.loads(_core.parse_reply(dlg2reply(sub)))[1]['tool']['result'] == 'hello'
+    ws = Dialog(name='ws')
+    for s in ('First', '   ', 'Second'): ws.mk_message(s, msg_type='note')
+    assert dlg2reply(ws) == 'First\n\nSecond'
 
 def test_messages_and_media(tmp_path):
     att = Attachment(png, 'image/png')
@@ -132,6 +138,7 @@ def test_messages_and_media(tmp_path):
             remote.skipped = False
             build(d, p.id, dict(images, max_input_tokens=1))
             assert requests==['/image']
+            assert json.dumps(build(d, p.id, images)).count('"input_image"') == 3 and requests == ['/image', '/image']
         finally: server.shutdown(); thread.join()
 
 
