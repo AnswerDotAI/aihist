@@ -31,17 +31,36 @@ fn inline_atts(nb: Option<&Value>, cell: &Value, mut text: String) -> String {
     text
 }
 
+fn parse_directive(line: &str) -> Option<(&str, &str)> {
+    let d = line.trim_start().strip_prefix('#')?.trim_start().strip_prefix('|')?.trim();
+    let end = d.find(|c: char| c.is_whitespace() || c == ':').unwrap_or(d.len());
+    let v = d[end..].trim_start();
+    Some((&d[..end], v.strip_prefix(':').unwrap_or(v).trim()))
+}
+
+/// Strip leading `#|` directives and blank lines from `source`, returning `(remaining, directives)`.
+pub fn strip_directives(source: &str) -> (String, serde_json::Map<String, Value>) {
+    let (mut text, mut dirs, mut leading) = (String::new(), serde_json::Map::new(), true);
+    for line in source.split_inclusive('\n') {
+        if leading {
+            if let Some((k, v)) = parse_directive(line) { if !k.is_empty() { dirs.insert(k.into(), if v.is_empty() { "true" } else { v }.into()); } continue; }
+            let s = line.trim_start();
+            if s.is_empty() { continue; }
+            leading = s.starts_with("%%");
+        }
+        text.push_str(line);
+    }
+    (text, dirs)
+}
+
 /// Whether `cell` carries an nbdev `export` or `exports` directive in metadata or source comments
 pub fn is_exported(cell: &Value) -> bool {
     let nbdev = &cell["metadata"]["nbdev"];
     let flag = |v: &Value| match v { Value::String(s) => s != "false", _ => truthy(v) };
     if flag(&nbdev["export"]) || flag(&nbdev["exports"]) { return true; }
     for line in cells::content(cell).lines() {
+        if let Some((k, _)) = parse_directive(line) { if matches!(k, "export" | "exports") { return true; } continue; }
         let s = line.trim_start();
-        if let Some(d) = s.strip_prefix('#').and_then(|s| s.trim_start().strip_prefix('|')).map(str::trim_start) {
-            if matches!(d.split(|c: char| c.is_whitespace() || c == ':').next(), Some("export" | "exports")) { return true; }
-            continue;
-        }
         if !s.is_empty() && !s.starts_with("%%") { break; }
     }
     false

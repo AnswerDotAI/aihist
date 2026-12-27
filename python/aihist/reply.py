@@ -16,7 +16,7 @@ assert fmt2hist(saved)[0].content[0].text == 'Hello'
 
 import json, re
 from fastcore.xtras import fenced
-from aidialog.msg_parts import (Msg, Text, Thinking, ToolUse, ToolResult, MdStr, FullResponse, split_fence_msgs, think_start, think_end,
+from aidialog.msg_parts import (Msg, Text, Thinking, ToolUse, ToolResult, MdStr, FullResponse, think_start, think_end,
     tool_info, tool_text, dict2msg)
 from . import _core
 
@@ -72,13 +72,16 @@ def write_reply(msgs: list[Msg]) -> str:
             elif not isinstance(p, Thinking) and (t:=(getattr(p, 'text', None) or '').strip()): r.add(Text('\n\n'+t))
     return r.finish()
 
-def fmt2hist(outp: str) -> list[Msg]:
-    "Parse saved reply `outp` into assistant and tool `Msg` objects."
-    hist = [dict2msg(m) for m in json.loads(_core.reply_messages(outp))]
+def fmt2hist(outp: str, *, alternating=False) -> list[Msg]:
+    "Parse a saved reply into chat messages. With `alternating=True`, place each tool result directly after its call."
+    return _messages(json.loads(_core.reply_messages(outp, alternating)))
+
+def _messages(records):
+    hist = [dict2msg(m) for m in records]
     for m in hist:
         for p in m.content:
             if isinstance(p, ToolResult) and p.md: p.text, p.md = MdStr(p.text), False
-    return split_fence_msgs(hist)
+    return hist
 
 
 """## Parsing and editing tool blocks

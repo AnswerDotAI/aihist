@@ -1,49 +1,67 @@
 //! The Python extension, `aihist._core`. JSON values cross as strings, which the `aihist` package encodes and decodes.
 
-use aihist::{cells, export, input, media, output, reply, tokens};
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
+use aihist::{Caps, cells, export, input, media, output, reply, tokens};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use serde_json::Value;
-use std::{path::PathBuf, sync::LazyLock};
-
-static RUNTIME: LazyLock<tokio::runtime::Runtime> =
-    LazyLock::new(|| tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("a history I/O runtime"));
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
+use std::path::{Path, PathBuf};
 
 fn de<T: serde::de::DeserializeOwned>(s: &str) -> PyResult<T> { serde_json::from_str(s).map_err(|e| PyValueError::new_err(e.to_string())) }
 fn ser(v: impl serde::Serialize) -> String { serde_json::to_string(&v).expect("values serialize") }
-fn with_media<T: Send>(py: Python<'_>, media_path: Option<PathBuf>, f: impl AsyncFnOnce(&media::Context<'_>) -> T + Send) -> T {
-    let path = media_path.unwrap_or_default();
-    py.detach(move || RUNTIME.block_on(f(&media::Context { http: &HTTP, root: None, path: &path })))
+
+fn fetch_urls(urls: &[String], fetch: Option<&Bound<'_, PyAny>>) -> PyResult<media::Fetched> {
+    let Some(f) = fetch.filter(|_| !urls.is_empty()) else { return Ok(media::Fetched::new()) };
+    let d: Bound<'_, PyDict> = f.call1((urls,))?.extract()?;
+    let mut out = media::Fetched::with_capacity(d.len());
+    for (k, v) in d.iter() {
+        let val = if let Ok(b) = v.extract::<&[u8]>() { Ok(b.to_vec()) } else { Err(v.extract::<String>()?) };
+        out.insert(k.extract()?, val);
+    }
+    Ok(out)
 }
 
 /// Responses input items for the prompt that `prompt`, an `input::Prompt` as JSON, describes
 #[pyfunction]
-#[pyo3(signature = (prompt, media_path=None))]
-fn build(py: Python<'_>, prompt: &str, media_path: Option<PathBuf>) -> PyResult<String> {
+#[pyo3(signature = (prompt, media_path=None, fetch=None))]
+fn build(py: Python<'_>, prompt: &str, media_path: Option<PathBuf>, fetch: Option<&Bound<'_, PyAny>>) -> PyResult<String> {
     let p: input::Prompt = de(prompt)?;
-    with_media(py, media_path, async move |ctx| input::build(&p, ctx).await.map(ser)).map_err(PyValueError::new_err)
+    let path = media_path.as_deref().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new(&p.path));
+    let plan = py.detach(|| input::plan(&p)).map_err(PyValueError::new_err)?;
+    let fetched = fetch_urls(plan.remote_urls(), fetch)?;
+    Ok(py.detach(|| ser(plan.finish(&media::Context { root: None, path, fetched: &fetched }))))
+}
+
+fn with_cell_media<T: serde::Serialize>(
+    py: Python<'_>, cell: &str, caps: &str, media_path: Option<PathBuf>, fetch: Option<&Bound<'_, PyAny>>,
+    f: impl FnOnce(&Value, &Caps, &media::Context<'_>) -> T + Send) -> PyResult<String> {
+    let (cell, caps) = (de(cell)?, de(caps)?);
+    let fetched = fetch_urls(&media::remote_urls(cells::media_refs(&cell)), fetch)?;
+    let path = media_path.as_deref().unwrap_or(Path::new(""));
+    Ok(py.detach(|| ser(f(&cell, &caps, &media::Context { root: None, path, fetched: &fetched }))))
 }
 
 /// The media cell `cell` shows a model: referenced attachments, marked links, then code output images
 #[pyfunction]
-#[pyo3(signature = (cell, caps, media_path=None))]
-fn cell_media(py: Python<'_>, cell: &str, caps: &str, media_path: Option<PathBuf>) -> PyResult<String> {
-    let (cell, caps) = (de(cell)?, de(caps)?);
-    Ok(with_media(py, media_path, async move |ctx| ser(cells::media(&Value::Null, &cell, &caps, ctx).await)))
+#[pyo3(signature = (cell, caps, media_path=None, fetch=None))]
+fn cell_media(py: Python<'_>, cell: &str, caps: &str, media_path: Option<PathBuf>, fetch: Option<&Bound<'_, PyAny>>) -> PyResult<String> {
+    with_cell_media(py, cell, caps, media_path, fetch, |cell, caps, ctx| cells::media(&Value::Null, cell, caps, ctx))
 }
 
 /// A cell's model parts and normalized saved reply.
 #[pyfunction]
-#[pyo3(signature = (cell, caps, media_path=None))]
-fn cell_turn(py: Python<'_>, cell: &str, caps: &str, media_path: Option<PathBuf>) -> PyResult<String> {
-    let (cell, caps) = (de(cell)?, de(caps)?);
-    Ok(with_media(py, media_path, async move |ctx| ser(input::turn(&Value::Null, &cell, &caps, ctx).await)))
+#[pyo3(signature = (cell, caps, media_path=None, fetch=None))]
+fn cell_turn(py: Python<'_>, cell: &str, caps: &str, media_path: Option<PathBuf>, fetch: Option<&Bound<'_, PyAny>>) -> PyResult<String> {
+    with_cell_media(py, cell, caps, media_path, fetch, |cell, caps, ctx| input::turn(&Value::Null, cell, caps, ctx))
 }
 
-/// Group cell contributions through their supplied replies, retaining the final reply.
+/// Full transcript with prompt envelopes or bare prompts and a path per source cell.
 #[pyfunction]
-fn group_turns(turns: &str) -> PyResult<String> { Ok(ser(input::group_turns(de(turns)?))) }
+fn transcript(py: Python<'_>, nb: &str, caps: &str, paths: Vec<Option<PathBuf>>, plain: bool, chat: bool, fetch: &Bound<'_, PyAny>) -> PyResult<String> {
+    let (nb, caps) = (de(nb)?, de(caps)?);
+    let plan = py.detach(|| input::transcript(&nb, &caps, &paths)).map_err(PyValueError::new_err)?;
+    let fetched = fetch_urls(plan.remote_urls(), Some(fetch))?;
+    let ctx = media::Context { root: None, path: Path::new(""), fetched: &fetched };
+    Ok(py.detach(|| if chat { ser(plan.chat(&ctx, plain)) } else { ser(plan.turns(&ctx, plain)) }))
+}
 
 /// Responses items for cell contributions, without fitting or shortening IDs.
 #[pyfunction]
@@ -140,9 +158,11 @@ fn tool_result(outputs: &str, caps: &str, code: bool) -> PyResult<String> {
 #[pyfunction]
 fn parse_reply(text: &str) -> String { ser(reply::parse(text)) }
 
-/// Saved reply as canonical aidialog messages, with native round grouping.
+/// Saved reply as canonical aidialog messages. Split parallel calls for transcript editors.
 #[pyfunction]
-fn reply_messages(text: &str) -> String { ser(reply::messages(&reply::parse(text))) }
+fn reply_messages(text: &str, alternating: bool) -> String {
+    ser(reply::messages(&reply::parse(text), if alternating { reply::Layout::Alternating } else { reply::Layout::Grouped }))
+}
 
 /// `text` split at its tool blocks, as `(text before, block JSON)` pairs, with `None` for the text after the last
 #[pyfunction]
@@ -220,9 +240,9 @@ impl Reply {
 mod _core {
     #[pymodule_export]
     use super::{
-        Reply, build, cell_media, cell_refs, cell_reply, cell_turn, cell_xml, count_tokens, detect_mime, dlg2md, envelope, fmt_tools, group_turns, image_parts,
-        is_nameerr, media_item, media_refs, merge, msg2md, msg2text, msgs2py, parse_reply, pdf_pages, references, reminder, reply_messages, resize, set_result,
-        shown, strip_blocks, tool_md, tool_result, tool_segments, turns, usage_md, vars,
+        Reply, build, cell_media, cell_refs, cell_reply, cell_turn, cell_xml, count_tokens, detect_mime, dlg2md, envelope, fmt_tools, image_parts, is_nameerr,
+        media_item, media_refs, merge, msg2md, msg2text, msgs2py, parse_reply, pdf_pages, references, reminder, reply_messages, resize, set_result, shown,
+        strip_blocks, tool_md, tool_result, tool_segments, transcript, turns, usage_md, vars,
     };
     #[allow(non_upper_case_globals)] #[pymodule_export] const __version__: &str = env!("CARGO_PKG_VERSION");
     #[pymodule_export] const IM_MAX: u32 = aihist::media::IM_MAX;

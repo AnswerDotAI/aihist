@@ -2,12 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::iter;
 use std::path::Path;
 
 use crate::Caps;
-use crate::cells::{Msg, ai_fmt, content, envelope, is_prompt, kind, msg, outputs, parts_with, shown, stored_atts, text_str, truthy};
+use crate::cells::{Msg, ai_fmt, content, envelope, is_prompt, kind, links, msg, outputs, parts_with, shown, stored_atts, text_str, truthy};
 use crate::media::{self, escape, text, xml_attr};
 use crate::{output, reply, tokens};
 
@@ -61,40 +61,16 @@ fn scaled(n: u64) -> u64 { (n as f64 * ALLOWANCE) as u64 }
 #[serde(default)]
 pub struct Turn { pub parts: Vec<Value>, pub reply: Option<String>, pub cache: bool }
 
-struct Entry { turn: Turn, tokens: u64 }
+struct Candidate<'a> { cell: &'a Value, tokens: u64, pinned: bool, boundary: bool, msg: Msg }
 
-struct Candidate { index: usize, tokens: u64, pinned: bool, boundary: bool, msg: Msg }
-
-impl Entry {
-    /// A message of one text part, such as a tag that opens a CRAFT
-    fn text(s: String) -> Entry { Entry { tokens: scaled(tokens::count(&s)), turn: Turn { parts: vec![text(s)], ..Default::default() } } }
-}
-
-async fn turn_with(nb: &Value, cell: &Value, m: Msg, caps: &Caps, ctx: &media::Context<'_>) -> Turn {
-    Turn { parts: parts_with(nb, cell, &m, caps, ctx).await, reply: (m.typ == "prompt").then(|| ai_fmt(&m.out)), cache: false }
-}
+fn text_turn(s: String) -> Turn { Turn { parts: vec![text(s)], ..Default::default() } }
+fn str_tok(s: &str) -> u64 { scaled(tokens::count(s)) }
+fn cell_tok(nb: &Value, c: &Value) -> u64 { scaled(tokens::total(c, stored_atts(nb, c))) }
 
 /// One cell's model parts and its normalized saved reply, with complete call IDs.
-pub async fn turn(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Turn { turn_with(nb, cell, msg(cell), caps, ctx).await }
-
-/// Cell `cell` of notebook `nb` as a message.
-async fn entry(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Entry {
-    Entry { turn: turn(nb, cell, caps, ctx).await, tokens: scaled(tokens::total(cell, stored_atts(nb, cell))) }
-}
-
-/// Target cell entry, skipping a prompt's discarded saved reply and excluding its reply outputs from the fixed token budget.
-async fn target_entry(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Entry {
-    let prompt = is_prompt(cell);
-    let m = if prompt { Msg { typ: "prompt", content: content(cell), out: String::new() } } else { msg(cell) };
-    Entry { turn: Turn { parts: parts_with(nb, cell, &m, caps, ctx).await, reply: None, cache: false },
-        tokens: scaled(tokens::total_parts(cell, stored_atts(nb, cell), !prompt)) }
-}
-
-/// The messages of every cell in `nb` that the model sees
-async fn shown_entries(nb: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Entry> {
-    let mut res = vec![];
-    for c in nb["cells"].as_array().into_iter().flatten().filter(|c| shown(c)) { res.push(entry(nb, c, caps, ctx).await); }
-    res
+pub fn turn(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Turn {
+    let m = msg(cell);
+    Turn { parts: parts_with(nb, cell, &m, caps, ctx, false), reply: (m.typ == "prompt").then(|| ai_fmt(&m.out)), cache: false }
 }
 
 /// Sorted unique references from shown preceding cells, the addressed prompt, and every CRAFT cell, before fitting.
@@ -162,7 +138,7 @@ pub fn vars(records: &Map<String, Value>, caps: &Caps) -> (Vec<Value>, Vec<Strin
 pub const VARS_REPLY: &str = "Understood, I will use these variable values.";
 
 /// `hist` within `budget` tokens: every pinned message and the newest suffix starting at a chunk boundary. Also returns how many were dropped.
-fn fit(hist: Vec<Candidate>, budget: u64) -> (Vec<Candidate>, usize) {
+fn fit<'a>(hist: Vec<Candidate<'a>>, budget: u64) -> (Vec<Candidate<'a>>, usize) {
     let mut used: u64 = hist.iter().filter(|e| e.pinned).map(|e| e.tokens).sum();
     let mut start = hist.len();
     for (i, e) in hist.iter().enumerate().rev() {
@@ -171,13 +147,13 @@ fn fit(hist: Vec<Candidate>, budget: u64) -> (Vec<Candidate>, usize) {
         if e.boundary { start = i }
     }
     let n = hist.len();
-    let kept: Vec<Candidate> = hist.into_iter().enumerate().filter_map(|(i, e)| (e.pinned || i >= start).then_some(e)).collect();
+    let kept: Vec<Candidate<'a>> = hist.into_iter().enumerate().filter_map(|(i, e)| (e.pinned || i >= start).then_some(e)).collect();
     let dropped = n - kept.len();
     (kept, dropped)
 }
 
 /// Group cell parts through each supplied reply; a final unanswered turn retains its parts without a reply.
-pub fn group_turns(entries: Vec<Turn>) -> Vec<Turn> {
+pub fn group_turns(entries: impl IntoIterator<Item = Turn>) -> Vec<Turn> {
     let (mut res, mut user) = (vec![], vec![]);
     for e in entries {
         user.extend(e.parts);
@@ -187,17 +163,12 @@ pub fn group_turns(entries: Vec<Turn>) -> Vec<Turn> {
     res
 }
 
-/// Responses input items for cell contributions. All supplied replies and complete call IDs are retained.
-pub fn turns(entries: Vec<Turn>) -> Vec<Value> {
-    let mut input = vec![];
-    for e in group_turns(entries) {
-        input.push(json!({"type": "message", "role": "user", "content": e.parts}));
-        let Some(r) = e.reply else { continue };
-        input.extend(reply::items(&reply::parse(&r)));
-        if e.cache { input.last_mut().expect("a reply's items")["content"][0]["cache_control"] = json!({"type": "ephemeral"}) }
-    }
-    input
+fn to_exchanges(entries: Vec<Turn>) -> Vec<Exchange> {
+    entries.into_iter().map(|e| Exchange { parts: e.parts, reply: e.reply.map(|r| reply::parse(&r)), cache: e.cache }).collect()
 }
+
+/// Responses input items for cell contributions. All supplied replies and complete call IDs are retained.
+pub fn turns(entries: Vec<Turn>) -> Vec<Value> { Prepared { system: None, exchanges: to_exchanges(group_turns(entries)) }.into_responses() }
 
 /// `base` cut to 64 characters, with a number at the end if that ID is in `used`
 fn unique_call_id(base: &str, used: &mut HashSet<String>) -> String {
@@ -205,48 +176,144 @@ fn unique_call_id(base: &str, used: &mut HashSet<String>) -> String {
     iter::once(String::new()).chain((2..).map(|n| format!("_{n}"))).map(short).find(|id| used.insert(id.clone())).expect("endless candidates")
 }
 
-/// Replaces each call ID with one that providers accept. Results come after their calls and in the same order, so they take the calls' new IDs in turn.
-fn model_call_ids(items: &mut [Value]) {
-    let (mut used, mut calls) = (HashSet::new(), VecDeque::new());
-    for item in items {
-        if item["type"] == "function_call" {
-            let id = unique_call_id(item["call_id"].as_str().unwrap_or_default(), &mut used);
-            item["call_id"] = id.as_str().into();
-            calls.push_back(id);
-        } else if item["type"] == "function_call_output" { item["call_id"] = calls.pop_front().expect("a result follows its call").into() }
+fn normalize_call_ids(blocks: &mut [reply::Block], used: &mut HashSet<String>) {
+    for b in blocks { if let reply::Block::Tool(t) = b { t.id = unique_call_id(&t.id, used); } }
+}
+
+/// One grouped user turn and its stored reply. An unanswered prompt has no reply.
+#[derive(Debug, Clone, Default)]
+pub struct Exchange { pub parts: Vec<Value>, pub reply: Option<Vec<reply::Block>>, pub cache: bool }
+
+/// Resolved model input: optional system instructions and grouped exchanges with provider-normalized call IDs.
+#[derive(Debug, Clone, Default)]
+pub struct Prepared { pub system: Option<String>, pub exchanges: Vec<Exchange> }
+
+impl Prepared {
+    /// Render as Responses API input items.
+    pub fn into_responses(self) -> Vec<Value> {
+        let mut input = vec![];
+        if let Some(s) = self.system { input.push(json!({"type": "message", "role": "developer", "content": [text(s)]})); }
+        for e in self.exchanges {
+            input.push(json!({"type": "message", "role": "user", "content": e.parts}));
+            let Some(blocks) = e.reply else { continue };
+            input.extend(reply::items(&blocks));
+            if e.cache { input.last_mut().expect("a reply's items")["content"][0]["cache_control"] = json!({"type": "ephemeral"}); }
+        }
+        input
+    }
+
+    /// Finish the final unanswered exchange with stored reply Markdown `reply_md` and append a follow-up user turn (for subagents).
+    pub fn append_turn(&mut self, reply_md: &str, next_parts: Vec<Value>) {
+        let mut used = self.exchanges.iter().filter_map(|e| e.reply.as_ref()).flatten().filter_map(|b| match b {
+            reply::Block::Tool(t) => Some(t.id.clone()), _ => None
+        }).collect();
+        let mut blocks = reply::parse(reply_md);
+        normalize_call_ids(&mut blocks, &mut used);
+        if let Some(last) = self.exchanges.last_mut().filter(|e| e.reply.is_none()) { last.reply = Some(blocks); }
+        else { self.exchanges.push(Exchange { reply: Some(blocks), ..Default::default() }); }
+        self.exchanges.push(Exchange { parts: next_parts, ..Default::default() });
     }
 }
 
-/// The model input for prompt `p`: any developer instructions, the examples, the CRAFTs, the `$` values, the dialog's path, the cells above the prompt that fit, any warnings, then the prompt
-pub async fn build(p: &Prompt, ctx: &media::Context<'_>) -> Result<Vec<Value>, String> {
+enum Step<'a> { Ready(Turn), Cell { nb: &'a Value, cell: &'a Value, msg: Msg, path: Option<&'a Path>, reply: bool, cache: bool } }
+
+impl<'a> Step<'a> {
+    fn cell(nb: &'a Value, cell: &'a Value, msg: Msg, path: Option<&'a Path>, reply: bool) -> Self { Self::Cell { nb, cell, msg, path, reply, cache: false } }
+}
+
+struct Prefix<'a> { steps: Vec<Step<'a>>, tokens: u64 }
+
+impl<'a> Prefix<'a> {
+    fn turn(&mut self, parts: Vec<Value>, reply: Option<String>, cache: bool) {
+        self.tokens += parts.iter().map(|v| v["text"].as_str().map_or(tokens::IMG_TOKENS, str_tok)).sum::<u64>();
+        self.steps.push(Step::Ready(Turn { parts, reply, cache }));
+    }
+    fn text(&mut self, s: String) { self.turn(vec![text(s)], None, false); }
+    fn nb(&mut self, nb: &'a Value, path: &'a Path) {
+        for cell in nb["cells"].as_array().into_iter().flatten().filter(|c| shown(c)) {
+            self.tokens += cell_tok(nb, cell);
+            self.steps.push(Step::cell(nb, cell, msg(cell), Some(path), true));
+        }
+    }
+}
+
+/// A dialog's visible turns without window fitting or call-ID shortening. Optional per-cell paths override the notebook path for linked media.
+pub fn transcript<'a>(nb: &'a Value, caps: &'a Caps, paths: &'a [Option<std::path::PathBuf>]) -> Result<Plan<'a>, String> {
+    let cells = nb["cells"].as_array().ok_or("the notebook has no cells")?;
+    let steps: Vec<_> = cells.iter().enumerate().filter(|(_, c)| shown(c))
+        .map(|(i, cell)| Step::cell(nb, cell, msg(cell), paths.get(i).and_then(Option::as_deref), true)).collect();
+    if !matches!(steps.last(), Some(Step::Cell { msg: Msg { typ: "prompt", .. }, .. })) { return Err("the messages must end with a prompt".into()); }
+    Ok(Plan::new(steps, caps, None))
+}
+
+/// Retained cells and their deduplicated remote `#ai` URLs.
+pub struct Plan<'a> { steps: Vec<Step<'a>>, caps: &'a Caps, system: Option<&'a str>, remote_urls: Vec<String> }
+
+impl<'a> Plan<'a> {
+    fn new(steps: Vec<Step<'a>>, caps: &'a Caps, system: Option<&'a str>) -> Self {
+        let remote_urls = media::remote_urls(steps.iter().filter_map(|s| match s {
+            Step::Cell { cell, msg, .. } => Some(links(cell, &msg.content)), _ => None
+        }).flatten());
+        Self { steps, caps, system, remote_urls }
+    }
+
+    /// Deduplicated `http(s)://` `#ai` media URLs referenced by retained cells, in source order.
+    pub fn remote_urls(&self) -> &[String] { &self.remote_urls }
+
+    /// Group cells through each saved reply. Plain prompts omit the instruction envelope.
+    pub fn turns(self, ctx: &media::Context<'_>, plain: bool) -> Vec<Turn> {
+        group_turns(self.steps.into_iter().map(|step| match step {
+            Step::Ready(turn) => turn,
+            Step::Cell { nb, cell, msg, path, reply, cache } => {
+                let ctx = path.map_or(*ctx, |path| media::Context { path, ..*ctx });
+                Turn { parts: parts_with(nb, cell, &msg, self.caps, &ctx, plain), reply: (reply && msg.typ == "prompt").then(|| ai_fmt(&msg.out)), cache }
+            }
+        }))
+    }
+
+    /// Full call IDs and one result per call, without model-only placeholders.
+    pub fn chat(self, ctx: &media::Context<'_>, plain: bool) -> Vec<(Vec<Value>, Vec<reply::HistoryMsg>)> {
+        to_exchanges(self.turns(ctx, plain)).into_iter().map(|e| {
+            let messages = e.reply.map(|b| reply::messages(&b, reply::Layout::Alternating)).unwrap_or_default();
+            (e.parts, messages)
+        }).collect()
+    }
+
+    /// Resolve steps into grouped user/reply exchanges with provider-normalized call IDs.
+    pub fn prepare(self, ctx: &media::Context<'_>) -> Prepared {
+        let system = self.system.filter(|s| !s.is_empty()).map(str::to_owned);
+        let mut exchanges = to_exchanges(self.turns(ctx, false));
+        let mut used = HashSet::new();
+        for blocks in exchanges.iter_mut().filter_map(|e| e.reply.as_mut()) { normalize_call_ids(blocks, &mut used); }
+        Prepared { system, exchanges }
+    }
+
+    /// Build Responses input items from local files, data URLs, and prefetched remote media.
+    pub fn finish(self, ctx: &media::Context<'_>) -> Vec<Value> { self.prepare(ctx).into_responses() }
+}
+
+/// Fit prompt `p` to the model's input window and collect retained remote `#ai` URLs without network I/O.
+pub fn plan<'a>(p: &'a Prompt) -> Result<Plan<'a>, String> {
     let all = p.nb["cells"].as_array().ok_or("the notebook has no cells")?;
     let at = all.iter().position(|c| c["id"] == p.prompt.as_str()).ok_or_else(|| format!("no prompt cell {}", p.prompt))?;
-    let caps = &p.caps;
-    let mut pre = vec![];
-    let example_ctx = media::Context { path: Path::new(""), ..*ctx };
-    for nb in &p.examples { pre.extend(shown_entries(nb, caps, &example_ctx).await); }
-    if let Some(e) = pre.last_mut() { e.turn.cache = true }
+    let mut pre = Prefix { steps: vec![], tokens: p.instructions.as_deref().map_or(0, str_tok) };
+    for nb in &p.examples { pre.nb(nb, Path::new("")); }
+    if let Some(Step::Cell { cache, .. }) = pre.steps.last_mut() { *cache = true; }
     if !p.crafts.is_empty() {
-        pre.push(Entry::text("# Loaded CRAFTs.".into()));
+        pre.text("# Loaded CRAFTs.".into());
         for c in &p.crafts {
-            pre.push(Entry::text(format!("<craft-block{}>", xml_attr("path", &format!("/{}", c.path)))));
-            let craft_ctx = media::Context { path: Path::new(&c.path), ..*ctx };
-            pre.extend(shown_entries(&c.nb, caps, &craft_ctx).await);
-            pre.push(Entry::text("</craft-block>".into()));
+            pre.text(format!("<craft-block{}>", xml_attr("path", &format!("/{}", c.path))));
+            pre.nb(&c.nb, Path::new(&c.path));
+            pre.text("</craft-block>".into());
         }
-        let mut end = Entry::text(envelope("End of CRAFTs.", "crafts"));
-        end.turn.reply = Some("Ok!".into());
-        end.turn.cache = true;
-        pre.push(end);
+        pre.turn(vec![text(envelope("End of CRAFTs.", "crafts"))], Some("Ok!".into()), true);
     }
-    let (vparts, undef) = vars(&p.vars, caps);
-    if !vparts.is_empty() {
-        let tokens = vparts.iter().map(|p| p["text"].as_str().map_or(tokens::IMG_TOKENS, |t| scaled(tokens::count(t)))).sum();
-        pre.push(Entry { turn: Turn { parts: vparts, reply: Some(VARS_REPLY.into()), cache: false }, tokens });
-    }
-    if !p.path.is_empty() { pre.push(Entry::text(format!("<dialog{}/>", xml_attr("path", &p.path)))) }
-    let mut last: Vec<Entry> = warning(&undef, &p.tool_errors, &p.craft_errors).map(Entry::text).into_iter().collect();
-    last.push(target_entry(&p.nb, &all[at], caps, ctx).await);
+    let (vparts, undef) = vars(&p.vars, &p.caps);
+    if !vparts.is_empty() { pre.turn(vparts, Some(VARS_REPLY.into()), false); }
+    if !p.path.is_empty() { pre.text(format!("<dialog{}/>", xml_attr("path", &p.path))); }
+    let warn = warning(&undef, &p.tool_errors, &p.craft_errors);
+    let target = &all[at];
+    let extra = warn.as_deref().map_or(0, str_tok) + scaled(tokens::total_parts(target, stored_atts(&p.nb, target), !is_prompt(target)));
     let (mut boundary, mut after_large) = (false, false);
     let hist = all[..at].iter().enumerate().filter_map(|(i, c)| {
         let m = msg(c);
@@ -254,26 +321,22 @@ pub async fn build(p: &Prompt, ctx: &media::Context<'_>) -> Result<Vec<Value>, S
         boundary |= i % 10 == 0 || large || after_large;
         after_large = large;
         if !shown(c) { return None; }
-        let e = Candidate { index: i, boundary, pinned: truthy(&c["metadata"]["pinned"]), tokens: scaled(tokens::total(c, stored_atts(&p.nb, c))), msg: m };
+        let e = Candidate { cell: c, boundary, pinned: truthy(&c["metadata"]["pinned"]), tokens: cell_tok(&p.nb, c), msg: m };
         boundary = false;
         Some(e)
     }).collect();
-    let fixed: u64 = pre.iter().chain(&last).map(|e| e.tokens).sum::<u64>() + p.instructions.as_deref().map_or(0, |s| scaled(tokens::count(s)));
-    let budget = (caps.max_input_tokens.unwrap_or(WINDOW) as f64 * FILL) as u64;
-    let (selected, dropped) = fit(hist, budget.saturating_sub(fixed));
-    let mut entries: Vec<_> = pre.into_iter().map(|e| e.turn).collect();
-    for c in selected { entries.push(turn_with(&p.nb, &all[c.index], c.msg, caps, ctx).await); }
+    let budget = (p.caps.max_input_tokens.unwrap_or(WINDOW) as f64 * FILL) as u64;
+    let (selected, dropped) = fit(hist, budget.saturating_sub(pre.tokens + extra));
+    let mut steps = pre.steps;
+    for c in selected { steps.push(Step::cell(&p.nb, c.cell, c.msg, None, true)); }
     if dropped > 0 {
         let notice = reminder(&format!("Notify the user if relevant: {dropped} older non-pinned dialog message(s) were omitted to fit the model context."));
-        entries.push(Turn { parts: vec![text(notice)], ..Default::default() });
+        steps.push(Step::Ready(text_turn(notice)));
     }
-    entries.extend(last.into_iter().map(|e| e.turn));
-    let mut input = turns(entries);
-    if let Some(s) = p.instructions.as_deref().filter(|s| !s.is_empty()) {
-        input.insert(0, json!({"type": "message", "role": "developer", "content": [text(s.to_owned())]}));
-    }
-    model_call_ids(&mut input);
-    Ok(input)
+    if let Some(w) = warn { steps.push(Step::Ready(text_turn(w))); }
+    let target_msg = if is_prompt(target) { Msg { typ: "prompt", content: content(target), out: String::new() } } else { msg(target) };
+    steps.push(Step::cell(&p.nb, target, target_msg, None, false));
+    Ok(Plan::new(steps, &p.caps, p.instructions.as_deref()))
 }
 
 /// Instruction asking a model for a short descriptive notebook filename

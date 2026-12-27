@@ -2,8 +2,7 @@
 
 use regex::Regex;
 use serde_json::{Map, Value};
-use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::{collections::HashSet, sync::LazyLock};
 
 use crate::Caps;
 use crate::media::{self, text, xml_attr};
@@ -20,7 +19,7 @@ static MEDIA_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\((
 /// External media links marked #ai, in source order, from a note or prompt's content.
 pub fn media_refs(cell: &Value) -> Vec<String> { links(cell, &content(cell)) }
 
-fn links(cell: &Value, source: &str) -> Vec<String> {
+pub(crate) fn links(cell: &Value, source: &str) -> Vec<String> {
     if cell["cell_type"] != "markdown" && !is_prompt(cell) { return vec![]; }
     MEDIA_REF.captures_iter(source).map(|c| c[1].to_owned()).filter(|s| !s.starts_with("attachment:")).collect()
 }
@@ -47,6 +46,21 @@ pub fn is_prompt(cell: &Value) -> bool { truthy(&cell["metadata"]["solveit_ai"])
 /// The dialog message type, without rendering its content or output.
 pub fn kind(cell: &Value) -> &'static str {
     if is_prompt(cell) { "prompt" } else { match cell["cell_type"].as_str() { Some("markdown") => "note", Some("raw") => "raw", _ => "code" } }
+}
+
+/// Source of a prompt cell, including the magic line.
+pub fn prompt_source(task: &str) -> String { format!("%%prompt\n{task}") }
+
+/// Set the notebook flag for a prompt, or clear it for other cell types.
+pub fn mark_prompt(meta: &mut Map<String, Value>, prompt: bool) {
+    if prompt { meta.insert("solveit_ai".into(), true.into()); } else { meta.remove("solveit_ai"); }
+}
+
+/// An unanswered prompt cell for a new task.
+pub fn prompt(id: &str, task: &str) -> Value {
+    let mut meta = Map::new();
+    mark_prompt(&mut meta, true);
+    serde_json::json!({"id": id, "cell_type": "code", "source": prompt_source(task), "metadata": meta, "execution_count": null, "outputs": []})
 }
 
 /// A cell's input text, without a prompt's `%%prompt` first line.
@@ -104,7 +118,7 @@ pub fn xml(cell: &Value, m: &Msg) -> String {
     format!("<{tag}{attrs}>{}{out}</{tag}>", m.content)
 }
 
-async fn source_media(nb: &Value, cell: &Value, source: &str, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
+fn source_media(nb: &Value, cell: &Value, source: &str, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
     let refs: HashSet<&str> =
         ATT_REF.captures_iter(source).filter_map(|c| c.get(1).or_else(|| c.get(2))).map(|g| g.as_str().strip_suffix("#ai").unwrap_or(g.as_str())).collect();
     let mut res = vec![];
@@ -113,13 +127,13 @@ async fn source_media(nb: &Value, cell: &Value, source: &str, caps: &Caps, ctx: 
         let data = entry.map(|(_, v)| text_str(v)).ok_or_else(|| "media data unavailable".to_string()).and_then(|s| media::decode(&s));
         res.extend(media::item("content", id, data, entry.map(|(mime, _)| mime.as_str()), caps));
     }
-    for reference in links(cell, source) { res.extend(media::item("content", &reference, media::load(&reference, ctx).await, None, caps)); }
+    for reference in links(cell, source) { res.extend(media::item("content", &reference, media::load(&reference, ctx), None, caps)); }
     res
 }
 
 /// Referenced attachments, marked links, then code output images.
-pub async fn media(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
-    let mut res = source_media(nb, cell, &content(cell), caps, ctx).await;
+pub fn media(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
+    let mut res = source_media(nb, cell, &content(cell), caps, ctx);
     if cell["cell_type"] == "code" && !is_prompt(cell) { res.extend(output::stored_image_parts(outputs(cell), caps)); }
     res
 }
@@ -131,11 +145,11 @@ pub fn shown(cell: &Value) -> bool {
 }
 
 /// Cell `cell` of notebook `nb` as a model reads it: its media, then its XML.
-pub async fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { parts_with(nb, cell, &msg(cell), caps, ctx).await }
+pub fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { parts_with(nb, cell, &msg(cell), caps, ctx, false) }
 
-pub(crate) async fn parts_with(nb: &Value, cell: &Value, m: &Msg, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
-    let mut res = source_media(nb, cell, &m.content, caps, ctx).await;
+pub(crate) fn parts_with(nb: &Value, cell: &Value, m: &Msg, caps: &Caps, ctx: &media::Context<'_>, plain: bool) -> Vec<Value> {
+    let mut res = source_media(nb, cell, &m.content, caps, ctx);
     if m.typ == "code" { res.extend(output::stored_image_parts(outputs(cell), caps)); }
-    res.push(text(xml(cell, m)));
+    res.push(text(if plain && m.typ == "prompt" { m.content.clone() } else { xml(cell, m) }));
     res
 }

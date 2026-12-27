@@ -18,13 +18,14 @@ assert '3 km' in dlg2md(dlg)
 
 import ast, binascii, hashlib, json, re
 from ast import literal_eval
+from fastcore.net import urlopener, urlwrap
 from collections import Counter
 from fastcore.utils import first, from_data_url, listify, rtoken_hex
-from aidialog.dialog import Dialog, Attachment, code_output, sprompt, scode, snote
+from aidialog.dialog import Dialog, Message, Attachment, code_output, sprompt, scode, snote
 from aidialog.ipynb import get_ipynb, msgs2ipynb
 from aidialog.msg_parts import Msg, Text, ToolUse, ToolResult, hist2fmt, from_resp_parts, mk_part, resp_part
 from . import _core
-from .reply import fmt2hist, write_reply
+from .reply import fmt2hist, _messages
 
 __all__ = [
     'UNSUPPORTED_MSG', 'im_max', 'IMG_TOKS',
@@ -62,6 +63,20 @@ def _vars(aim_info, recs):
 def _cell(m): return json.dumps(m.to_cell())
 def _path(m): return getattr(m.dlg, 'path_', None)
 
+_FETCH_MAX = 50 * 1024 * 1024
+
+def _fetch(urls):
+    opener = urlopener()
+    opener.addheaders = [('Accept', '*/*'), ('User-Agent', dict(opener.addheaders)['User-Agent'])]
+    out = {}
+    for u in urls:
+        try:
+            with opener.open(urlwrap(u), timeout=30) as r:
+                data = r.read(_FETCH_MAX + 1)
+                out[u] = f"response exceeds {_FETCH_MAX // (1024 * 1024)} MiB limit" if len(data) > _FETCH_MAX else data
+        except Exception as e: out[u] = str(e) or type(e).__name__
+    return out
+
 def _dotted_name(s): return bool(s) and all(p.isidentifier() for p in s.split('.'))
 
 def _parse_call(src):
@@ -73,12 +88,12 @@ def _parse_call(src):
     if not _dotted_name(name): return None
     return name, {kw.arg: literal_eval(kw.value) for kw in call.keywords}
 
-def _msg2tr(m):
-    "Tool-result `Part` recovered from code message `m`, whose source is the literal call"
+def _completed_call(m):
+    "Completed call recovered from code message `m`, whose source is the literal call"
     if (p := _parse_call(m.content)) is None: raise ValueError(f"not a keyword-only tool call: {m.content!r}")
     tid = m.meta.setdefault('tool_id', 'call_' + rtoken_hex(8))
     r = json.loads(_core.tool_result(json.dumps(m.output or []), _caps(None), True))
-    return ToolResult(id=tid, name=p[0], arguments=p[1], text=r['text'], md=r['md'], full=r['full'])
+    return dict(id=tid, name=p[0], arguments=p[1], text=r['text'], md=r['md'], full=r['full'])
 
 def _nb(d): return get_ipynb(d) if isinstance(d, Dialog) else msgs2ipynb(list(d))
 
@@ -96,9 +111,9 @@ def build(
     **kw,           # Extra context fields accepted by `aihist::input::Prompt` (e.g. `path`, `vars`, `crafts`)
 ) -> list[dict]:
     "Build Responses API input items for prompt cell `prompt` of `nb`."
-    path = kw.get('path', getattr(nb, 'path_', None)) or ''
+    path = kw.get('path', getattr(nb, 'path_', None))
     if isinstance(nb, Dialog): nb = get_ipynb(nb)
-    return json.loads(_core.build(json.dumps(dict(nb=nb, prompt=prompt, caps=_cdict(aim_info), **kw), default=str), path))
+    return json.loads(_core.build(json.dumps(dict(nb=nb, prompt=prompt, caps=_cdict(aim_info), **kw), default=str), path, _fetch))
 
 
 def references(
@@ -116,15 +131,10 @@ def count_tokens(text: str) -> int:
     return _core.count_tokens(text)
 
 
-def _turns(dlg, aim_info, plain):
-    cells = [(m, c) for m in dlg if _core.shown(c:=_cell(m))]
-    if not cells or cells[-1][0].msg_type != sprompt: raise ValueError("dlg2hist requires the messages to end with a prompt")
-    caps, entries = _caps(aim_info), []
-    for m, cell in cells:
-        turn = json.loads(_core.cell_turn(cell, caps, _path(m)))
-        if plain and m.msg_type == sprompt: turn['parts'][-1]['text'] = m.content
-        entries.append(turn)
-    return json.loads(_core.group_turns(json.dumps(entries)))
+def _turns(dlg, aim_info, plain, chat=False):
+    msgs = list(dlg)
+    nb = dict(cells=[m.to_cell() for m in msgs])
+    return json.loads(_core.transcript(json.dumps(nb), _caps(aim_info), [_path(m) for m in msgs], plain, chat, _fetch))
 
 
 def dlg2hist(
@@ -149,27 +159,37 @@ def dlg2chat(
 ) -> list[Msg]:
     "Convert `dlg` into canonical chat `Msg` objects with each reply's tool calls recovered as structured parts."
     msgs = []
-    for turn in _turns(dlg, aim_info, plain):
-        msgs.append(Msg('user', from_resp_parts(turn['parts'])))
-        msgs += reply2chat(turn['reply'])
+    for parts,reply in _turns(dlg, aim_info, plain, chat=True):
+        msgs.append(Msg('user', from_resp_parts(parts)))
+        msgs.extend(_messages(reply))
     ids = Counter(p.id for m in msgs for p in m.content if isinstance(p, ToolUse))
     if dups := [i for i,n in ids.items() if n>1]: raise ValueError(f"duplicate tool call id(s): {', '.join(sorted(dups))}")
     return msgs
 
 
 def chat2dlg(
-    msgs: list[Msg], # Canonical chat messages, e.g. from `dlg2chat`
+    msgs: list[Msg|Message], # Chat entries interleaved with raw dialog cells
     name: str,       # Dialog name
     cls=Dialog,      # `Dialog` class to instantiate
     mx: int = 2000,  # Max characters per rendered tool input/output string (`None` disables truncation)
 ) -> Dialog:
     "Convert canonical chat messages into a `Dialog` with one prompt message per user turn."
-    dlg, turns = cls(name=name), []
+    dlg, turns, replies = cls(name=name), [], None
     for m in msgs:
-        if m.role == 'user': turns.append((m, []))
-        elif turns: turns[-1][1].append(m)
-        else: turns.append((Msg('user', []), [m]))
-    for i, (u, replies) in enumerate(turns):
+        if isinstance(m, Message):
+            turns.append(m)
+            replies = None
+            continue
+        if m.role=='user' or replies is None:
+            replies = []
+            turns.append((m if m.role=='user' else Msg('user', []), replies))
+        if m.role!='user': replies.append(m)
+    i = 0
+    for turn in turns:
+        if isinstance(turn, Message):
+            dlg.mk_message(turn)
+            continue
+        u, replies = turn
         segs, atts = [], []
         for p in u.content:
             if isinstance(p, Text): segs.append(p.text)
@@ -184,52 +204,40 @@ def chat2dlg(
             segs[-1] = segs[-1][:mt.start()] + mt['task']
             mid = mt['sid'] or mid
         dlg.mk_message('\n\n'.join(segs), msg_type=sprompt, output=hist2fmt(replies, mx=mx), attachments=atts, id=mid, meta=meta)
+        i += 1
     return dlg
 
 
 def reply2chat(outp: str) -> list[Msg]:
     "Parse stored reply `outp` into canonical chat `Msg` objects in strict call/result alternation."
-    out = []
-    for m in fmt2hist(outp):
-        if m.role!='tool' or len(m.content)==1:
-            out.append(m)
-            continue
-        # The parser puts the calls last, in result order. IDs can repeat.
-        parts, n = out.pop().content, len(m.content)
-        prefix = parts[:-n]
-        for call,result in zip(parts[-n:], m.content):
-            out.extend((Msg('assistant', prefix+[call]), Msg('tool', [result])))
-            prefix = []
-    return out
+    return fmt2hist(outp, alternating=True)
 
 
 def reply2dlg(pmsg) -> Dialog:
     "Explode `pmsg`'s AI reply into a `Dialog` of editable note and code messages."
     sub = Dialog(name=pmsg.id)
     sub.msg_cls = type(pmsg)
-    msgs = fmt2hist(pmsg.ai_res)
-    trs = (p for m in msgs if m.role == 'tool' for p in m.content)
-    for m in msgs:
-        if m.role == 'tool': continue
-        for p in m.content:
-            if isinstance(p, ToolUse):
-                if not _dotted_name(p.name): raise ValueError(f"not a dotted Python identifier: {p.name}")
-                if bad := first(k for k in p.arguments if not k.isidentifier()): raise ValueError(f"not a Python identifier: {bad}")
-                args = ', '.join(f'{k}={v!r}' for k, v in p.arguments.items())
-                sub.mk_message(f"{p.name}({args})", output=code_output(next(trs).text), meta=dict(tool_id=p.id))
-            elif isinstance(p, Text) and p.text: sub.mk_message(p.text, msg_type=snote)
+    for block in json.loads(_core.parse_reply(pmsg.ai_res)):
+        if 'text' in block:
+            sub.mk_message(block['text'], msg_type=snote)
+            continue
+        t = block['tool']
+        name, args = t['name'], t['args']
+        if not _dotted_name(name): raise ValueError(f"not a dotted Python identifier: {name}")
+        if bad := first(k for k in args if not k.isidentifier()): raise ValueError(f"not a Python identifier: {bad}")
+        kwargs = ', '.join(f'{k}={v!r}' for k,v in args.items())
+        text = t['result'] if isinstance(t['result'], str) else json.dumps(t['result'], ensure_ascii=False, separators=(',', ':'))
+        sub.mk_message(f"{name}({kwargs})", output=code_output(text), meta=dict(tool_id=t['id']))
     return sub
 
 
 def dlg2reply(sub: Dialog) -> str:
     "Implode a sub-dialog of note and code messages back into saved reply Markdown."
-    msgs = []
+    reply = _core.Reply()
     for m in sub.messages:
-        if m.msg_type != scode: msgs.append(Msg('assistant', [Text(m.content)]))
-        else:
-            tr = _msg2tr(m)
-            msgs += [Msg('assistant', [ToolUse(id=tr.id, name=tr.name, arguments=tr.arguments)]), Msg('tool', [tr])]
-    return write_reply(msgs)
+        if m.msg_type == scode: reply.begin(json.dumps(_completed_call(m)))
+        elif t := m.content.strip(): reply.text('\n\n'+t)
+    return reply.finish()
 
 
 def dlg2md(
@@ -274,12 +282,12 @@ Convert individual messages and cell outputs into the XML and media parts that a
 
 def cell_turn(m, aim_info: dict = None) -> dict:
     "Return canonical model parts and normalized saved reply for one message without fitting or shortening call IDs."
-    return json.loads(_core.cell_turn(_cell(m), _caps(aim_info), _path(m)))
+    return json.loads(_core.cell_turn(_cell(m), _caps(aim_info), _path(m), _fetch))
 
 
 def cell_media(m, aim_info: dict = None) -> list[dict]:
     "Return canonical Responses media parts for one message."
-    return json.loads(_core.cell_media(_cell(m), _caps(aim_info), _path(m)))
+    return json.loads(_core.cell_media(_cell(m), _caps(aim_info), _path(m), _fetch))
 
 
 def cell_reply(m) -> str | None:

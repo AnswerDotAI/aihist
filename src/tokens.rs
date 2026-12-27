@@ -1,6 +1,5 @@
 //! Approximate token counts for cells: a character-class estimate calibrated against o200k, plus fixed charges for images and PDF pages. Counts are derived on demand, never stored.
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use regex::bytes::Regex;
 use serde_json::{Map, Value, json};
 use std::io::Read;
@@ -55,7 +54,7 @@ pub fn pdf_pages(b: &[u8]) -> u64 {
 pub fn bundle(data: &Map<String, Value>) -> u64 {
     let text = first_mime(data, &TEXT_MIMES).map_or(0, |(_, v)| count(&text_str(v)));
     let media: u64 = data.iter().map(|(mime, v)| match mime.as_str() {
-        "application/pdf" => pdf_pages(&STANDARD.decode(text_str(v).trim()).unwrap_or_default()) * PDF_PAGE_TOKENS,
+        "application/pdf" => pdf_pages(&crate::media::decode(&text_str(v)).unwrap_or_default()) * PDF_PAGE_TOKENS,
         m if m.starts_with("image/") && m != "image/svg+xml" => IMG_TOKENS, _ => 0
     }).sum();
     text + media

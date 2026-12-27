@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 use std::mem;
-#[cfg(feature = "full")] use {crate::{Caps, media}, regex::Regex, serde_json::json, std::sync::LazyLock};
+#[cfg(feature = "full")] use {crate::{Caps, media}, regex::Regex, std::sync::LazyLock};
 
 /// Text mimes in reading preference order; the first one present is the one counted
 pub const TEXT_MIMES: [&str; 5] = ["text/markdown", "text/html", "application/javascript", "text/latex", "text/plain"];
@@ -16,7 +16,9 @@ pub fn text_str(v: &Value) -> String {
 
 /// The first of `mimes` that `data` has a non-empty value for, with its value, as fastcore's `preferred_out` picks it
 pub fn first_mime<'a>(data: &'a Map<String, Value>, mimes: &[&'static str]) -> Option<(&'static str, &'a Value)> {
-    let full = |v: &&Value| match v { Value::String(s) => !s.is_empty(), Value::Array(a) => !a.is_empty(), Value::Null => false, _ => true };
+    let full = |v: &&Value| match v {
+        Value::String(s) => !s.is_empty(), Value::Array(a) => a.iter().filter_map(Value::as_str).any(|s| !s.is_empty()), _ => false
+    };
     mimes.iter().find_map(|m| data.get(*m).filter(full).map(|v| (*m, v)))
 }
 
@@ -92,6 +94,11 @@ pub fn render<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, mode: Render
 #[cfg(feature = "full")]
 pub(crate) fn render_code_text(outs: &[Value]) -> String { render_with(stored(outs), RenderMode::Code, false).text }
 
+fn tag_output(tag: &str, mime: Option<&str>, body: &str) -> String {
+    let attr = mime.filter(|&m| m != "text/plain").map(|m| format!(" mime=\"{m}\"")).unwrap_or_default();
+    format!("<{tag}{attr}>\n{}\n</{tag}>", body.trim_end_matches('\n'))
+}
+
 fn render_with<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, mode: RenderMode, with_images: bool) -> Rendered {
     let mcp = mode == RenderMode::Mcp;
     let mut texts: Vec<(&str, Option<&str>, String)> = vec![];
@@ -127,12 +134,8 @@ fn render_with<'a>(outs: impl Iterator<Item = (&'a str, &'a Value)>, mode: Rende
     for (_, mime, body) in &mut texts { if mime.is_none() { *body = strip_ansi(&clean_cli(body)) } }
     texts.retain(|(_, _, body)| !body.is_empty());
     let md = matches!(texts[..], [(_, Some("text/markdown"), _)]);
-    let text = if let [(_, None | Some("text/plain" | "text/markdown"), body)] = &mut texts[..] { mem::take(body) } else {
-        texts.iter().map(|(tag, mime, body)| {
-            let attr = mime.filter(|&m| m != "text/plain").map(|m| format!(" mime=\"{m}\"")).unwrap_or_default();
-            format!("<{tag}{attr}>\n{}\n</{tag}>", body.trim_end_matches('\n'))
-        }).collect::<Vec<_>>().join("\n")
-    };
+    let text = if let [(_, None | Some("text/plain" | "text/markdown"), body)] = &mut texts[..] { mem::take(body) }
+    else { texts.iter().map(|(tag, mime, body)| tag_output(tag, *mime, body)).collect::<Vec<_>>().join("\n") };
     let clipped = text.len() > TEXT_MAX;
     let mut text = keep_ends(text, 0, TEXT_MAX);
     // A cut inside a marked result leaves the closing marker in the retained tail.
@@ -246,54 +249,47 @@ pub fn normalize_text_latex(s: &str, dollars: bool) -> String {
     }
 }
 
-/// Concatenate stdout, stderr and markdown streams, keeping `error` and `execute_result` outputs at the end
+/// Collect coalesced Jupyter outputs as `(tag, mime, text)` without cloning `Value`s, keeping `error` and `execute_result` at the end.
 #[cfg(feature = "full")]
-pub(crate) fn concat_streams(outputs: &[Value]) -> Vec<Value> {
-    let mut streams = ["stdout", "stderr", "markdown"].map(|name| (name, String::new()));
+fn collect_outs<'a>(outputs: &'a [Value], html1st: bool, imgs: bool, cap_tb: bool) -> Vec<(&'a str, &'static str, String)> {
     let (mut res, mut last) = (vec![], vec![]);
+    let mut streams = ["stdout", "stderr", "markdown"].map(|n| (n, String::new()));
+    let mimes: &[&'static str] = if html1st { &["text/html", "text/markdown", "application/javascript", "text/latex"] }
+    else { &["text/markdown", "text/html", "application/javascript", "text/latex"] };
+    let extract = |out: &'a Value| -> (&'a str, &'static str, String) {
+        match out["output_type"].as_str().unwrap_or("") {
+            "stream" => (out["name"].as_str().unwrap_or("stream"), "text/plain", text_str(&out["text"])),
+            "error" => ("error", "text/plain", traceback(out["traceback"].as_array().map(Vec::as_slice).unwrap_or_default(), cap_tb)),
+            typ @ ("execute_result" | "display_data") => {
+                let img: &[&'static str] = if imgs { &["image/jpeg", "image/png", "image/webp", "image/svg+xml"] } else { &[] };
+                let (m, s) = out["data"].as_object()
+                    .and_then(|d| first_mime(d, mimes).or_else(|| first_mime(d, img)).or_else(|| first_mime(d, &["text/plain"]))).map(|(m, v)| (m, text_str(v)))
+                    .unwrap_or(("text/plain", String::new()));
+                (typ, m, s)
+            }
+            typ => (typ, "text/plain", format!("Error: Failed to parse unknown output - {out}")),
+        }
+    };
     for out in outputs {
         let typ = out["output_type"].as_str().unwrap_or("");
-        if typ == "stream" && let Some((_, text)) = streams.iter_mut().find(|(name, _)| out["name"] == *name) {
-            text.push_str(&text_str(&out["text"]))
-        } else if matches!(typ, "error" | "execute_result") { last.push(out.clone()) }
-        else { res.push(out.clone()) }
+        if typ == "stream" && let Some((_, t)) = streams.iter_mut().find(|(n, _)| out["name"] == *n) {
+            t.push_str(&text_str(&out["text"]));
+        } else if matches!(typ, "error" | "execute_result") { last.push(extract(out)); }
+        else { res.push(extract(out)); }
     }
-    res.extend(streams.into_iter().filter(|(_, text)| !text.is_empty()).map(|(name, text)| match name {
-        "markdown" => json!({"output_type": "display_data", "data": {"text/markdown": text}, "metadata": {}}),
-        _ => json!({"output_type": "stream", "name": name, "text": clean_cli(&text)}),
+    res.extend(streams.into_iter().filter(|(_, t)| !t.is_empty()).map(|(n, t)| match n {
+        "markdown" => ("display_data", "text/markdown", t), _ => (n, "text/plain", clean_cli(&t))
     }));
     res.extend(last);
     res
 }
 
-/// Preferred MIME type and content for a Jupyter output dict
-#[cfg(feature = "full")]
-pub(crate) fn preferred_msg_out(out: &Value, html1st: bool, include_imgs: bool) -> (&'static str, String) {
-    match out["output_type"].as_str().unwrap_or("") {
-        "stream" => ("text/plain", text_str(&out["text"])),
-        "error" => ("text/plain", out["traceback"].as_array().map(|a| a.iter().map(text_str).collect::<Vec<_>>().join("\n")).unwrap_or_default()),
-        "execute_result" | "display_data" => {
-            let Some(data) = out["data"].as_object() else { return ("text/plain", String::new()); };
-            let mut order: Vec<&'static str> = if html1st { vec!["text/html", "text/markdown", "application/javascript", "text/latex"] }
-            else { vec!["text/markdown", "text/html", "application/javascript", "text/latex"] };
-            if include_imgs { order.extend(["image/jpeg", "image/png", "image/webp", "image/svg+xml"]); }
-            order.push("text/plain");
-            for mt in order { if let Some(v) = data.get(mt) { let s = text_str(v); if !s.is_empty() { return (mt, s); } } }
-            ("text/plain", String::new())
-        }
-        _ => ("text/plain", format!("Error: Failed to parse unknown output - {out}")),
-    }
-}
-
 /// Plain-text rendering of a Jupyter output list, as `aidialog.dialog.render_outputs_ai`
 #[cfg(feature = "full")]
 pub fn render_outputs_ai(outputs: &[Value], dollars: bool) -> String {
-    concat_streams(outputs).iter().map(|o| {
-        let (mime, d) = preferred_msg_out(o, false, false);
-        match mime {
-            "text/plain" => strip_ansi(&d), "text/html" | "text/markdown" => d, "text/latex" => normalize_text_latex(&d, dollars),
-            "application/javascript" => format!("<script>{d}</script>"), _ => String::new()
-        }
+    collect_outs(outputs, false, false, false).into_iter().map(|(_, mime, d)| match mime {
+        "text/plain" => strip_ansi(&d), "text/html" | "text/markdown" => d, "text/latex" => normalize_text_latex(&d, dollars),
+        "application/javascript" => format!("<script>{d}</script>"), _ => String::new()
     }).collect::<Vec<_>>().join("\n")
 }
 
@@ -302,38 +298,26 @@ pub fn render_outputs_ai(outputs: &[Value], dollars: bool) -> String {
 pub fn render_md(outputs: &[Value], html1st: bool) -> String {
     let (mut parts, mut buf) = (Vec::new(), String::new());
     let flush = |buf: &mut String, parts: &mut Vec<String>| {
-        let trimmed = buf.trim_end();
-        if !trimmed.is_empty() { parts.push(crate::reply::fenced_ch(trimmed, "output", '`')); }
+        let t = buf.trim_end();
+        if !t.is_empty() { parts.push(crate::reply::fenced_ch(t, "output", '`')); }
         buf.clear();
     };
-    for o in concat_streams(outputs) {
-        let (mime, d) = preferred_msg_out(&o, html1st, true);
+    for (_, mime, d) in collect_outs(outputs, html1st, true, false) {
         if d.is_empty() { continue; }
-        match mime {
-            "text/plain" => {
-                let s = strip_ansi(&d);
-                buf.push_str(&s);
-                if !s.ends_with('\n') { buf.push('\n'); }
-            }
-            "text/html" | "image/svg+xml" => {
-                flush(&mut buf, &mut parts);
-                parts.push(crate::reply::fenced_ch(d.trim(), "{=html}", '`'));
-            }
-            "application/javascript" => {
-                flush(&mut buf, &mut parts);
-                parts.push(crate::reply::fenced_ch(&format!("<script>{d}</script>"), "{=html}", '`'));
-            }
-            "text/markdown" | "text/latex" => {
-                flush(&mut buf, &mut parts);
-                parts.push(d.trim().to_owned());
-            }
-            "image/jpeg" | "image/png" | "image/webp" => {
-                flush(&mut buf, &mut parts);
-                let b64: String = d.split_whitespace().collect();
-                parts.push(format!("![](data:{mime};base64,{b64})"));
-            }
-            _ => {}
+        if mime == "text/plain" {
+            let s = strip_ansi(&d);
+            buf.push_str(&s);
+            if !s.ends_with('\n') { buf.push('\n'); }
+            continue;
         }
+        let block = match mime {
+            "text/html" | "image/svg+xml" => crate::reply::fenced_ch(d.trim(), "{=html}", '`'),
+            "application/javascript" => crate::reply::fenced_ch(&format!("<script>{d}</script>"), "{=html}", '`'),
+            "text/markdown" | "text/latex" => d.trim().to_owned(),
+            "image/jpeg" | "image/png" | "image/webp" => format!("![](data:{mime};base64,{})", d.split_whitespace().collect::<String>()), _ => continue
+        };
+        flush(&mut buf, &mut parts);
+        parts.push(block);
     }
     flush(&mut buf, &mut parts);
     parts.join("\n\n")
@@ -342,20 +326,9 @@ pub fn render_md(outputs: &[Value], html1st: bool) -> String {
 /// Concise ANSI-stripped text for outputs, wrapped in XML-ish tags when multiple outputs appear
 #[cfg(feature = "full")]
 pub fn render_text(outputs: &[Value], html1st: bool, cap_tb: bool) -> String {
-    let mut items: Vec<(String, String)> = Vec::new();
-    for out in concat_streams(outputs) {
-        let typ = out["output_type"].as_str().unwrap_or("");
-        let (mime, raw) = if typ == "error" && cap_tb {
-            ("text/plain", traceback(out["traceback"].as_array().map(Vec::as_slice).unwrap_or_default(), true))
-        } else { preferred_msg_out(&out, html1st, false) };
-        let d = strip_ansi(&raw);
-        if d.is_empty() { continue; }
-        let tag = if typ == "stream" { out["name"].as_str().unwrap_or("stream") } else { typ };
-        let attr = if matches!(typ, "execute_result" | "display_data") && mime != "text/plain" { format!(r#" mime="{mime}""#) } else { String::new() };
-        let body = if d.ends_with('\n') { format!("\n{d}") } else { format!("\n{d}\n") };
-        items.push((d, format!("<{tag}{attr}>{body}</{tag}>")));
-    }
-    if items.is_empty() { return String::new(); }
-    if items.len() == 1 { return items.remove(0).0; }
-    items.into_iter().map(|(_, tagged)| tagged).collect::<Vec<_>>().join("\n")
+    let mut items: Vec<_> = collect_outs(outputs, html1st, false, cap_tb).into_iter()
+        .map(|(tag, mime, raw)| (tag, matches!(tag, "execute_result" | "display_data").then_some(mime), strip_ansi(&raw))).filter(|(_, _, d)| !d.is_empty())
+        .collect();
+    if items.len() <= 1 { return items.pop().map_or_else(String::new, |(_, _, d)| d); }
+    items.iter().map(|(tag, mime, d)| tag_output(tag, *mime, d)).collect::<Vec<_>>().join("\n")
 }

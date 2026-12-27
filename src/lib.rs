@@ -1,6 +1,6 @@
 //! Turn dialog notebooks into model input, and saved replies back into messages.
 //!
-//! A dialog is a Jupyter notebook in aidialog's format: notes, code, raw cells, and prompts whose replies are saved in the prompt cell's output. `input::build` turns the cells above a prompt into Responses input items, with the
+//! A dialog is a Jupyter notebook in aidialog's format: notes, code, raw cells, and prompts whose replies are saved in the prompt cell's output. `input::plan` and `Plan::finish` turn the cells above a prompt into Responses input items, with the
 //! examples, CRAFTs and `$` values that a host supplies. `cells` converts one cell, `output` renders code outputs and tool results, `media` prepares images and other media, and `tokens` estimates token counts. `reply` reads and writes the saved reply format.
 
 #[cfg(feature = "full")] use serde::Deserialize;

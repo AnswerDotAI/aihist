@@ -32,7 +32,6 @@ full = [
     "dep:percent-encoding",
     "dep:png",
     "dep:regex",
-    "dep:reqwest",
     "dep:rgapi",
     "dep:serde",
     "dep:zune-jpeg",
@@ -49,7 +48,6 @@ mime_guess = { version = "2", optional = true }
 percent-encoding = { version = "2", optional = true }
 png = { version = "0.18", optional = true }
 regex = { version = "1", optional = true }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"], optional = true }
 rgapi = { version = ">=0.2.0, <1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }

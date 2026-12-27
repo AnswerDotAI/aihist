@@ -117,52 +117,53 @@ pub fn parse(reply: &str) -> Vec<Block> {
 fn assistant(text: &str) -> Value { json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}) }
 
 /// A saved reply's chat message in aidialog's canonical message shape.
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct HistoryMsg { pub role: &'static str, pub content: Vec<Part> }
 
-/// Prose and calls in one assistant message, then their results. A reply that is empty or ends with results gets a final "." message. Stored server evidence restores ordinary matched calls and results.
-pub fn messages(blocks: &[Block]) -> Vec<HistoryMsg> {
-    let (mut res, mut asst, mut outs) = (vec![], vec![], vec![]);
-    for b in blocks {
-        match b {
-            Block::Text(t) => {
-                if !outs.is_empty() {
-                    res.push(HistoryMsg { role: "assistant", content: std::mem::take(&mut asst) });
-                    res.push(HistoryMsg { role: "tool", content: std::mem::take(&mut outs) });
-                }
-                asst.push(Part::Text { text: t.clone() });
-            }
-            Block::Tool(t) => {
-                asst.push(Part::ToolUse(Call { id: Some(t.id.clone()), name: t.name.clone(), arguments: t.args.as_object().cloned().unwrap_or_default(),
-                    ..Default::default() }));
-                let output = match &t.result { Value::String(s) => s.clone(), v => v.to_string() };
-                outs.push(Part::ToolResult(Call { id: Some(t.id.clone()), name: t.name.clone(), text: Some(output), md: t.md, ..Default::default() }));
-            }
-        }
+/// Model replay groups parallel calls and ends with assistant text. Transcripts keep the original ending.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Layout { Model, Grouped, Alternating }
+
+/// Prose followed by calls in the same assistant message. Each tool retains its result.
+pub fn rounds(blocks: &[Block], layout: Layout) -> Vec<(String, Vec<&Tool>)> {
+    let mut rounds = vec![];
+    for group in blocks.chunk_by(|a, b| !matches!(a, Block::Tool(_)) || (layout != Layout::Alternating && matches!(b, Block::Tool(_)))) {
+        let (mut texts, mut calls) = (vec![], vec![]);
+        for b in group { match b { Block::Text(s) => texts.push(s.as_str()), Block::Tool(t) => calls.push(t) } }
+        rounds.push((texts.join("\n"), calls));
     }
-    let ends_with_outputs = !outs.is_empty();
-    if !asst.is_empty() { res.push(HistoryMsg { role: "assistant", content: asst }); }
-    if !outs.is_empty() { res.push(HistoryMsg { role: "tool", content: outs }); }
-    if res.is_empty() || ends_with_outputs { res.push(HistoryMsg { role: "assistant", content: vec![Part::Text { text: ".".into() }] }); }
+    if layout == Layout::Model && !matches!(blocks.last(), Some(Block::Text(_))) { rounds.push((".".into(), vec![])); }
+    rounds
+}
+
+/// Project completed tools as matched calls and results, including stored server evidence.
+pub fn messages(blocks: &[Block], layout: Layout) -> Vec<HistoryMsg> {
+    let mut res = vec![];
+    for (text, calls) in rounds(blocks, layout) {
+        let (mut asst, mut outs) = (vec![], vec![]);
+        if !text.is_empty() { asst.push(Part::Text { text }); }
+        for t in calls {
+            let call = Call { id: Some(t.id.clone()), name: t.name.clone(), ..Default::default() };
+            asst.push(Part::ToolUse(Call { arguments: t.args.as_object().cloned().unwrap_or_default(), ..call.clone() }));
+            outs.push(Part::ToolResult(Call { text: Some(val_str(&t.result)), md: t.md, ..call }));
+        }
+        res.push(HistoryMsg { role: "assistant", content: asst });
+        if !outs.is_empty() { res.push(HistoryMsg { role: "tool", content: outs }); }
+    }
     res
+}
+
+/// Responses items for canonical reply messages, preserving their complete call IDs.
+pub fn msg_items(msgs: Vec<HistoryMsg>) -> Vec<Value> {
+    msgs.into_iter().flat_map(|m| m.content).map(|p| match p {
+        Part::Text { text: t } => assistant(&t),
+        Part::ToolUse(c) => json!({"type": "function_call", "call_id": c.id, "name": c.name, "arguments": Value::Object(c.arguments).to_string()}),
+        Part::ToolResult(c) => json!({"type": "function_call_output", "call_id": c.id, "output": c.text.unwrap_or_default()}),
+    }).collect()
 }
 
 /// Responses items for a saved reply, preserving its complete call IDs.
-pub fn items(blocks: &[Block]) -> Vec<Value> {
-    let mut res = vec![];
-    for m in messages(blocks) {
-        for p in m.content {
-            match p {
-                Part::Text { text: t } => res.push(assistant(&t)),
-                Part::ToolUse(c) => {
-                    res.push(json!({"type": "function_call", "call_id": c.id, "name": c.name, "arguments": Value::Object(c.arguments).to_string()}))
-                }
-                Part::ToolResult(c) => res.push(json!({"type": "function_call_output", "call_id": c.id, "output": c.text.unwrap_or_default()})),
-            }
-        }
-    }
-    res
-}
+pub fn items(blocks: &[Block]) -> Vec<Value> { msg_items(messages(blocks, Layout::Model)) }
 
 /// Longest tool result a tool block stores, in characters. String arguments can be five times as long.
 const MX: usize = 5000;
@@ -170,7 +171,7 @@ const MX: usize = 5000;
 fn limit_text(text: String) -> String { crate::output::keep_ends(text, 0, crate::output::TEXT_MAX) }
 
 /// A saved reply's parts for replay as aidialog `msg2dict` messages.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Part { Text { text: String }, ToolUse(Call), ToolResult(Call) }
 
@@ -217,6 +218,16 @@ impl Usage {
         let Value::Object(d) = json!(self) else { unreachable!() };
         let d: Map<String, Value> = d.into_iter().filter(|(_, v)| !(*v == "" || *v == 0.0)).collect();
         format!("\n\n{}\n", fenced(&serde_json::to_string(&d).expect("JSON serializes"), USAGE_INFO))
+    }
+    /// Responses API `usage` JSON object (the inverse of `response_usage`).
+    pub fn to_json(&self) -> Value {
+        let mut usage = json!({"input_tokens": self.prompt_tokens, "output_tokens": self.completion_tokens, "total_tokens": self.total_tokens,
+            "input_tokens_details": {"cached_tokens": self.cached_tokens, "cache_write_tokens": self.cache_creation_tokens},
+            "output_tokens_details": {"reasoning_tokens": self.reasoning_tokens}});
+        if self.web_search_requests > 0 { usage["web_search_requests"] = json!(self.web_search_requests); }
+        if self.cost > 0.0 { usage["cost"] = json!(self.cost); }
+        if let Some(bal) = self.balance { usage["balance"] = json!(bal); }
+        usage
     }
 }
 
@@ -274,8 +285,9 @@ impl Reply {
         self.last_thinking = Some(false);
         if let Some(t) = &c.text {
             let block = tool_block(&c, t);
-            self.rows.push(Row::Tool(block.clone()));
-            return format!("\n\n{block}\n\n");
+            let shown = format!("\n\n{block}\n\n");
+            self.rows.push(Row::Tool(block));
+            return shown;
         }
         let row = pending(&c);
         self.rows.push(Row::Pending(c));
@@ -309,6 +321,11 @@ impl Reply {
         text
     }
 
+    /// Append the `<warning>` block for an incomplete reply (`content_filter` or token limit).
+    pub fn incomplete(&mut self, reason: &str) -> String {
+        self.text(&format!("\n\n<warning>{}</warning>", if reason == "content_filter" { FILTERED } else { CUT_OFF }))
+    }
+
     /// Apply one decoded Responses API stream event, returning text to display, any raw thinking delta, a finished client call, or the terminal `response` object.
     pub fn apply_event<'a>(&mut self, ev: &'a Value) -> Result<Event<'a>, String> {
         let (kind, item) = (ev["type"].as_str().unwrap_or_default(), &ev["item"]);
@@ -333,10 +350,7 @@ impl Reply {
             "response.completed" | "response.incomplete" => {
                 let r = &ev["response"];
                 self.usage += response_usage(r);
-                if kind == "response.incomplete" {
-                    let msg = if r["incomplete_details"]["reason"] == "content_filter" { FILTERED } else { CUT_OFF };
-                    out.shown = self.text(&format!("\n\n<warning>{msg}</warning>"));
-                }
+                if kind == "response.incomplete" { out.shown = self.incomplete(r["incomplete_details"]["reason"].as_str().unwrap_or_default()); }
                 out.response = Some(r);
             }
             "error" => return Err(format!("{}: {}", ev["code"].as_str().unwrap_or("error"), ev["message"].as_str().unwrap_or_default())),
@@ -432,7 +446,7 @@ fn fmt_int_commas(n: i64) -> String {
     out
 }
 
-fn val_str(v: &Value) -> String { match v { Value::String(s) => s.clone(), other => other.to_string() } }
+pub fn val_str(v: &Value) -> String { match v { Value::String(s) => s.clone(), other => other.to_string() } }
 
 /// Display Markdown for one parsed `{.tool}` block: a folded details div labeled `func(params)→result`
 pub fn tool_md(d: &Value) -> String {
