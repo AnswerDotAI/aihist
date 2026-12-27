@@ -1,26 +1,78 @@
 #[cfg(feature = "full")] use base64::{Engine, engine::general_purpose::STANDARD};
-#[cfg(feature = "full")] use serde_json::{Map, Value, json};
+#[cfg(feature = "full")] use serde_json::Map;
+use serde_json::{Value, json};
+use std::borrow::Cow;
 #[cfg(feature = "full")] use std::io::Write;
 
-use aihist::output::{RenderMode, keep_ends, render, stored};
+use aihist::cells::{CellRefs, home_atts, refs, unhome_atts};
 #[cfg(feature = "full")] use aihist::tokens::{IMG_TOKENS, PDF_PAGE_TOKENS, bundle, cell, count, pdf_pages};
-#[cfg(feature = "full")] use aihist::{dlg2md_nb, msg2md_in, msg2text, msgs2py};
+use aihist::{dlg2md_nb, msg2md_in, msg2text, msgs2py, tool_md};
 
 #[test]
-fn keep_ends_cuts_the_middle_at_char_boundaries() {
-    assert_eq!(keep_ends("short".into(), 5, 5), "short");
-    assert_eq!(keep_ends("short".into(), usize::MAX, 1), "short");
-    let kept = keep_ends("€ab€cd€".into(), 4, 5);
-    assert_eq!(kept, "€a\n[4 bytes of output removed]\ncd€");
+fn cell_refs_and_attachment_homing() {
+    let prompt = json!({
+        "cell_type": "code", "metadata": {"solveit_ai": true},
+        "source": "%%prompt\n$`x` $``$`y` !`ls` &`bad &`good` &`[a, b.c]` &`[]` &`[ , ]` $`unclosed",
+        "outputs": [{"output_type": "display_data", "data": {"text/markdown": "&`ignored_prompt_out`"}}]
+    });
+    assert_eq!(refs(&prompt), CellRefs { vars: vec!["x".into(), "y".into()], cmds: vec!["ls".into()], tools: vec!["good".into(), "a".into(), "b.c".into()] });
+    let md = json!({"cell_type": "markdown", "source": "$`v` !`c` &`m.tool`"});
+    assert_eq!(refs(&md), CellRefs { vars: vec![], cmds: vec![], tools: vec!["m.tool".into()] });
+    let code = json!({
+        "cell_type": "code", "source": "&`src_ignored`",
+        "outputs": [
+            {"output_type": "stream", "name": "stdout", "text": "&`stream_ignored`"},
+            {"output_type": "display_data", "data": {"text/plain": "&`plain_ignored`"}},
+            {"output_type": "execute_result", "data": {"text/markdown": "&`out_tool`"}}
+        ]
+    });
+    assert_eq!(refs(&code), CellRefs { vars: vec![], cmds: vec![], tools: vec!["out_tool".into()] });
+
+    let md_only = json!({"cells": [{"id": "n1", "cell_type": "markdown", "attachments": {"a.png": {"image/png": "AA"}}}], "metadata": {}});
+    assert!(matches!(home_atts(&md_only), Cow::Borrowed(_)));
+
+    let no_id = json!({"cells": [{"cell_type": "code", "attachments": {"x.png": {"image/png": "XX"}}}, {"id": "", "cell_type": "code", "attachments": {"y.png": {"image/png": "YY"}}}], "metadata": {}});
+    assert!(matches!(home_atts(&no_id), Cow::Borrowed(_)));
+
+    let nb = json!({
+        "cells": [
+            {"id": "n1", "cell_type": "markdown", "attachments": {"a.png": {"image/png": "AA"}}},
+            {"id": "c1", "cell_type": "code", "attachments": {"p.png": {"image/png": "BB"}}}, {"id": "c2", "cell_type": "code", "attachments": {}},
+            {"id": "c3", "cell_type": "code", "attachments": null}, {"cell_type": "code", "attachments": {"no_id.png": {"image/png": "DD"}}},
+            {"id": "", "cell_type": "code", "attachments": {"empty_id.png": {"image/png": "EE"}}}
+        ],
+        "metadata": {"attachments": {"c0": {"old.png": {"image/png": "CC"}}, "c2": {"stale2.png": {"image/png": "S2"}}, "c3": {"stale3.png": {"image/png": "S3"}}}}
+    });
+    let homed = home_atts(&nb);
+    assert!(matches!(homed, Cow::Owned(_)));
+    assert!(homed["cells"][1].get("attachments").is_none() && homed["cells"][2].get("attachments").is_none() && homed["cells"][3].get("attachments").is_none());
+    assert_eq!(homed["cells"][0]["attachments"]["a.png"]["image/png"], "AA");
+    assert_eq!(homed["cells"][4]["attachments"]["no_id.png"]["image/png"], "DD");
+    assert_eq!(homed["cells"][5]["attachments"]["empty_id.png"]["image/png"], "EE");
+    assert_eq!(homed["metadata"]["attachments"]["c0"]["old.png"]["image/png"], "CC");
+    assert_eq!(homed["metadata"]["attachments"]["c1"]["p.png"]["image/png"], "BB");
+    assert!(
+        homed["metadata"]["attachments"].get("c2").is_none()
+            && homed["metadata"]["attachments"].get("c3").is_none()
+            && homed["metadata"]["attachments"].get("").is_none()
+    );
+
+    let mut restored = homed.into_owned();
+    restored["cells"][2]["attachments"] = json!({});
+    unhome_atts(&mut restored);
+    assert!(restored["metadata"].get("attachments").is_none());
+    assert_eq!(restored["cells"][1]["attachments"]["p.png"]["image/png"], "BB");
+    assert!(restored["cells"][2].get("attachments").is_none() && restored["cells"][3].get("attachments").is_none());
+
+    let mut malformed = json!({"cells": null, "metadata": {"attachments": {"c1": {"p.png": {"image/png": "BB"}}}}});
+    unhome_atts(&mut malformed);
+    assert_eq!(malformed["metadata"]["attachments"]["c1"]["p.png"]["image/png"], "BB");
 }
 
 #[test]
-fn render_code_unwraps_only_valid_python_str_reprs() {
-    for (raw, want) in [(r"'plain'", "plain"), (r"'\x41\u00e9\U0001f600'", "Aé😀"), (r"'\x1'", r"'\x1'"), (r"'\x+1'", r"'\x+1'"), ("'a' + 'b'", "'a' + 'b'")]
-    {
-        let outs = [serde_json::json!({"output_type": "execute_result", "data": {"text/plain": raw}})];
-        assert_eq!(render(stored(&outs), RenderMode::Code).text, want);
-    }
+fn tool_md_collapses_newline_runs() {
+    let md = tool_md(&json!({"name": "f", "args": {"a": "x\n  \n  y\n  ", "b": "\n\n\n", "c": "p\r\nq"}, "result": ""}));
+    assert!(md.contains(r#"a="x¶  y¶  ""#) && md.contains(r#"b="¶""#) && md.contains(r#"c="p\r¶q""#));
 }
 
 #[cfg(feature = "full")]
@@ -61,7 +113,6 @@ fn media_charge_by_constant() {
     assert_eq!(cell(&cell_v, None), json!({"source": 2}));
 }
 
-#[cfg(feature = "full")]
 #[test]
 fn markdown_text_and_python_exports() {
     let reply = "Before.\n\n```json {.tool}\n{\"id\":\"t1\",\"name\":\"py\",\"args\":{\"code\":\"1+1\"},\"result\":\"2\"}\n```\n\nDone. ![](attachment:reply%20plot.png)";
@@ -92,20 +143,12 @@ fn markdown_text_and_python_exports() {
     assert_eq!(msg2md_in(Some(&nb), &nb["cells"][1], "python", true).as_deref(), Some("ok\n"));
     assert_eq!(msg2text(&nb["cells"][1], "output").unwrap(), "ok\n");
     assert_eq!(msg2text(&nb["cells"][2], "output").unwrap(), "Before.\n\n\nDone. ![](attachment:reply%20plot.png)");
-    let bad_mimes = [json!({"output_type": "display_data", "data": {"text/html": [""], "text/markdown": 1, "text/plain": "ok"}})];
-    assert_eq!((aihist::output::render_text(&bad_mimes, true, false), render(stored(&bad_mimes), RenderMode::Code).text), ("ok".into(), "ok".into()));
     assert_eq!(aihist::cells::prompt("p1", "Check").get("execution_count"), Some(&Value::Null));
     assert!(msg2text(&nb["cells"][1], "bad").is_err());
     let cells = nb["cells"].as_array().unwrap();
     assert_eq!(msgs2py(cells, false), "x = 1");
     let full = msgs2py(cells, true);
     assert!(full.contains("# --- Cell: p1 (prompt) ---") && full.contains("#> ok") && full.contains("# --- Assistant Response ---"));
-    assert!(aihist::export::is_exported(&json!({"cell_type": "code", "source": "\n%%time\n#| export\nx = 1"})));
-    assert!(!aihist::export::is_exported(&json!({"cell_type": "markdown", "source": "```python\n#| export\n```"})));
-    assert!(!aihist::export::is_exported(&json!({"cell_type": "code", "metadata": {"nbdev": {"export": false}}, "source": "x = 1"})));
-    assert!(!aihist::export::is_exported(&json!({"cell_type": "code", "metadata": {"nbdev": {"export": null}}, "source": "x = 1"})));
-    let (stripped, dirs) = aihist::export::strip_directives("\n#| export\n#| default_exp: core\n#|\n%%time\nx = 1\n");
-    assert_eq!((stripped.as_str(), dirs["export"].as_str(), dirs["default_exp"].as_str()), ("%%time\nx = 1\n", Some("true"), Some("core")));
 }
 
 #[cfg(feature = "full")]
@@ -157,7 +200,6 @@ fn resize_scales_png_jpeg_and_webp_and_keeps_small_images() {
     assert_eq!(aihist::media::ctext(&aihist::media::part("audio/flac", b"fLaC")), "<media input_audio audio/flac>");
 }
 
-#[cfg(feature = "full")]
 #[test]
 fn apply_event_updates_reply_and_usage() {
     let mut r = aihist::reply::Reply::default();
@@ -213,7 +255,6 @@ fn title_input_and_clean_title() {
     assert_eq!((aihist::clean_title("  /\\ "), aihist::clean_title("\".hidden\""), aihist::clean_title("..")), (None, None, None));
 }
 
-#[cfg(feature = "full")]
 #[test]
 fn inline_triple_backticks_do_not_swallow_tool_blocks() {
     let reply = "```foo```\n\n```json {.tool}\n{\"id\":\"t1\",\"name\":\"py\",\"args\":{},\"result\":\"2\"}\n```\n";

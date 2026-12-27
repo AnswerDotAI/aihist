@@ -1,24 +1,77 @@
 //! One notebook cell as a dialog message, and as a model reads it. A cell is a note, code, a raw cell or a prompt, as aidialog's notebook format defines them.
 
-use regex::Regex;
+use serde::Serialize;
 use serde_json::{Map, Value};
-use std::{collections::HashSet, sync::LazyLock};
+use std::borrow::Cow;
+#[cfg(feature = "full")] use {crate::{Caps, media::{self, text, xml_attr}}, regex::Regex, std::{collections::HashSet, sync::LazyLock}};
 
-use crate::Caps;
-use crate::media::{self, text, xml_attr};
 use crate::{output, reply};
+use nbmini::text_str;
 
-pub use rgapi::cell_refs as refs;
+/// The sigil references in one notebook cell, in order of appearance.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct CellRefs {
+    /// Each `expr` written as `` $`expr` ``
+    pub vars: Vec<String>,
+    /// Each `cmd` written as `` !`cmd` ``
+    pub cmds: Vec<String>,
+    /// Each name written as `` &`name` `` or `` &`[a, b]` ``
+    pub tools: Vec<String>,
+}
+
+fn sigil_spans(mut text: &str, prefix: &str, valid: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Some(i) = text.find(prefix) {
+        let rest = &text[i + prefix.len()..];
+        let Some(end) = rest.find('`') else { break };
+        let body = &rest[..end];
+        if !body.is_empty() && valid(body) {
+            out.push(body.to_owned());
+            text = &rest[end + 1..];
+        } else { text = rest; }
+    }
+    out
+}
+
+fn is_word_or_dot(c: char) -> bool { c.is_alphanumeric() || matches!(c, '_' | '.') }
+
+fn is_tool_body(s: &str) -> bool {
+    if s.chars().all(is_word_or_dot) { return true; }
+    s.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        .is_some_and(|inner| !inner.is_empty() && inner.chars().all(|c| is_word_or_dot(c) || c == ',' || c.is_whitespace()))
+}
+
+fn tool_names(text: &str) -> Vec<String> {
+    sigil_spans(text, "&`", is_tool_body).iter().flat_map(|g| g.split(['[', ']', ','])).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+}
+
+/// The sigil references in `cell`, an nbformat cell. `vars` and `cmds` come from a prompt cell's source. `tools` comes from the source of a prompt or Markdown cell, or from the `text/markdown` data of `display_data` and `execute_result` outputs on other cells. A prompt cell's outputs are never read.
+pub fn refs(cell: &Value) -> CellRefs {
+    let src = text_str(&cell["source"]);
+    let prompt = is_prompt(cell);
+    let mut res = CellRefs::default();
+    if prompt { (res.vars, res.cmds) = (sigil_spans(&src, "$`", |_| true), sigil_spans(&src, "!`", |_| true)); }
+    if prompt || cell["cell_type"] == "markdown" { res.tools = tool_names(&src); return res; }
+    for o in outputs(cell) {
+        if matches!(o["output_type"].as_str(), Some("display_data" | "execute_result")) {
+            res.tools.extend(tool_names(&text_str(&o["data"]["text/markdown"])));
+        }
+    }
+    res
+}
 
 /// Attachments a message refers to: `![...](attachment:id)` and `<!-- last_output:uuid -->`
+#[cfg(feature = "full")]
 static ATT_REF: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\(attachment:([^)]+)\)|<!-- last_output:([0-9a-f-]{36}) -->").expect("a valid regex"));
 
-static MEDIA_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\(([^)#]+)#ai\)").expect("a valid regex"));
+#[cfg(feature = "full")] static MEDIA_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\(([^)#]+)#ai\)").expect("a valid regex"));
 
 /// External media links marked #ai, in source order, from a note or prompt's content.
+#[cfg(feature = "full")]
 pub fn media_refs(cell: &Value) -> Vec<String> { links(cell, &content(cell)) }
 
+#[cfg(feature = "full")]
 pub(crate) fn links(cell: &Value, source: &str) -> Vec<String> {
     if cell["cell_type"] != "markdown" && !is_prompt(cell) { return vec![]; }
     MEDIA_REF.captures_iter(source).map(|c| c[1].to_owned()).filter(|s| !s.starts_with("attachment:")).collect()
@@ -30,15 +83,45 @@ pub fn stored_atts<'a>(nb: &'a Value, cell: &'a Value) -> Option<&'a Map<String,
     nb["metadata"]["attachments"][cell["id"].as_str()?].as_object()
 }
 
-pub use crate::output::text_str;
+fn cell_id(cell: &Map<String, Value>) -> Option<&str> { cell.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) }
+fn has_nonempty_atts(v: &Value) -> bool { v.as_object().is_some_and(|o| !o.is_empty()) }
+fn needs_home(c: &Value) -> bool {
+    c["cell_type"] == "code" && c.as_object().is_some_and(|o| o.get("attachments").is_some_and(|a| !has_nonempty_atts(a) || cell_id(o).is_some()))
+}
+fn take_meta_atts(nb: &mut Value) -> Map<String, Value> {
+    match nb.get_mut("metadata").and_then(Value::as_object_mut).and_then(|m| m.remove("attachments")) { Some(Value::Object(m)) => m, _ => Map::new() }
+}
 
-/// Python's truthiness, for metadata flags such as `skipped: 1`
-pub fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false, Value::Bool(b) => *b, Value::Number(n) => n.as_f64() != Some(0.0), Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(), Value::Object(o) => !o.is_empty()
+/// Relocate code-cell `attachments` into `metadata.attachments[id]` so serialized notebooks stay valid nbformat. Borrows `nb` without cloning when no code cell carries an `attachments` field that needs relocating or clearing.
+pub fn home_atts(nb: &Value) -> Cow<'_, Value> {
+    if !nb["cells"].as_array().is_some_and(|cs| cs.iter().any(needs_home)) { return Cow::Borrowed(nb); }
+    let mut out = nb.clone();
+    let mut home = take_meta_atts(&mut out);
+    for obj in out["cells"].as_array_mut().unwrap().iter_mut().filter(|c| needs_home(c)).filter_map(Value::as_object_mut) {
+        let atts = obj.remove("attachments").unwrap();
+        if let Some(id) = cell_id(obj) { if has_nonempty_atts(&atts) { home.insert(id.to_owned(), atts); } else { home.remove(id); } }
+    }
+    if !home.is_empty() {
+        if !out["metadata"].is_object() { out["metadata"] = serde_json::json!({}); }
+        out["metadata"].as_object_mut().unwrap().insert("attachments".into(), Value::Object(home));
+    }
+    Cow::Owned(out)
+}
+
+/// Relocate on-disk code-cell attachments (`metadata.attachments[id]`) onto each cell's `attachments`, dropping null or empty `attachments` fields and any unmatched metadata entries.
+pub fn unhome_atts(nb: &mut Value) {
+    if !nb["cells"].is_array() { return; }
+    let mut home = take_meta_atts(nb);
+    for cell in nb["cells"].as_array_mut().unwrap() {
+        let Some(obj) = cell.as_object_mut() else { continue };
+        if let Some(id) = cell_id(obj).map(str::to_owned) && let Some(Value::Object(m)) = home.remove(&id) && !m.is_empty()
+            && !obj.get("attachments").is_some_and(has_nonempty_atts) { obj.insert("attachments".into(), Value::Object(m)); }
+        if obj.get("attachments").is_some_and(|a| a.is_null() || a.as_object().is_some_and(Map::is_empty)) { obj.remove("attachments"); }
     }
 }
+
+/// Python's truthiness, for metadata flags such as `skipped: 1`
+pub use nbmini::is_truthy as truthy;
 
 /// Whether `cell` is a prompt: its metadata has a truthy `solveit_ai`
 pub fn is_prompt(cell: &Value) -> bool { truthy(&cell["metadata"]["solveit_ai"]) }
@@ -99,13 +182,21 @@ pub fn ai_fmt(s: &str) -> String {
     if s.is_empty() { r#"<output result="pending" reason="incomplete"/>"#.into() } else { s.into() }
 }
 
+/// Does the model see `cell`? Skipped cells, and raw cells that record a session (`rec_kind`), are hidden.
+pub fn shown(cell: &Value) -> bool {
+    let meta = &cell["metadata"];
+    !truthy(&meta["skipped"]) && !(cell["cell_type"] == "raw" && truthy(&meta["rec_kind"]))
+}
+
 /// A prompt as the model reads it: an instruction to answer, then the prompt with its message id
+#[cfg(feature = "full")]
 pub fn envelope(task: &str, sid: &str) -> String {
     let attrs = if sid.is_empty() { String::new() } else { xml_attr("sid", sid) };
     format!("<instructions>Respond to the request in the `prompt` below.</instructions>\n<prompt{attrs}>{task}</prompt>")
 }
 
 /// `m` as the XML a model reads: a prompt in its envelope, or a `<markdown>`, `<code>` or `<raw>` element with the cell's id, its nbdev metadata directives, and any output
+#[cfg(feature = "full")]
 pub fn xml(cell: &Value, m: &Msg) -> String {
     let id = cell["id"].as_str().unwrap_or_default();
     if m.typ == "prompt" { return envelope(&m.content, id); }
@@ -118,6 +209,7 @@ pub fn xml(cell: &Value, m: &Msg) -> String {
     format!("<{tag}{attrs}>{}{out}</{tag}>", m.content)
 }
 
+#[cfg(feature = "full")]
 fn source_media(nb: &Value, cell: &Value, source: &str, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
     let refs: HashSet<&str> =
         ATT_REF.captures_iter(source).filter_map(|c| c.get(1).or_else(|| c.get(2))).map(|g| g.as_str().strip_suffix("#ai").unwrap_or(g.as_str())).collect();
@@ -132,21 +224,18 @@ fn source_media(nb: &Value, cell: &Value, source: &str, caps: &Caps, ctx: &media
 }
 
 /// Referenced attachments, marked links, then code output images.
+#[cfg(feature = "full")]
 pub fn media(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
     let mut res = source_media(nb, cell, &content(cell), caps, ctx);
     if cell["cell_type"] == "code" && !is_prompt(cell) { res.extend(output::stored_image_parts(outputs(cell), caps)); }
     res
 }
 
-/// Does the model see `cell`? Skipped cells, and raw cells that record a session (`rec_kind`), are hidden.
-pub fn shown(cell: &Value) -> bool {
-    let meta = &cell["metadata"];
-    !truthy(&meta["skipped"]) && !(cell["cell_type"] == "raw" && truthy(&meta["rec_kind"]))
-}
-
 /// Cell `cell` of notebook `nb` as a model reads it: its media, then its XML.
+#[cfg(feature = "full")]
 pub fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { parts_with(nb, cell, &msg(cell), caps, ctx, false) }
 
+#[cfg(feature = "full")]
 pub(crate) fn parts_with(nb: &Value, cell: &Value, m: &Msg, caps: &Caps, ctx: &media::Context<'_>, plain: bool) -> Vec<Value> {
     let mut res = source_media(nb, cell, &m.content, caps, ctx);
     if m.typ == "code" { res.extend(output::stored_image_parts(outputs(cell), caps)); }

@@ -1,10 +1,10 @@
 //! The stored reply format: a prompt's reply as Markdown, with each tool call in a fenced `json {.tool}` block holding its `id`, `name`, `args` and `result`, and usage in a `json {.usage}` block. `parse` reads a stored reply into blocks, `items` turns blocks into Responses input items for the model, and `Reply::finish` writes a turn as a stored reply.
 
+use nbmini::output::{TEXT_MAX, fenced as fenced_ch, keep_ends};
+
 use crate::output::ToolResult;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::sync::LazyLock;
 
 /// Fence info string of a tool block
 pub const TOOL_INFO: &str = "json {.tool}";
@@ -168,7 +168,7 @@ pub fn items(blocks: &[Block]) -> Vec<Value> { msg_items(messages(blocks, Layout
 /// Longest tool result a tool block stores, in characters. String arguments can be five times as long.
 const MX: usize = 5000;
 
-fn limit_text(text: String) -> String { crate::output::keep_ends(text, 0, crate::output::TEXT_MAX) }
+fn limit_text(text: String) -> String { keep_ends(text, 0, TEXT_MAX) }
 
 /// A saved reply's parts for replay as aidialog `msg2dict` messages.
 #[derive(Debug, Clone, Serialize)]
@@ -400,28 +400,23 @@ fn trunc_str(s: &str, mx: usize, skip: usize, tag: bool) -> String {
     if tag { format!("<TRUNCATED>{cut}</TRUNCATED>") } else { cut }
 }
 
-/// A run of `ch` one longer than any run inside `text`, and at least `min` long
-fn fence_ch(text: &str, min: usize, ch: char) -> String {
-    let mut s = String::new();
-    let n = text.split(|c| c != ch).map(|r| r.chars().count()).max().unwrap_or(0).max(min - 1) + 1;
-    for _ in 0..n { s.push(ch); }
-    s
-}
-
-/// `text` in a fence of at least three `ch` characters, as fastcore's `fenced` writes it
-pub(crate) fn fenced_ch(text: &str, info: &str, ch: char) -> String {
-    let fence = fence_ch(text, 3, ch);
-    format!("{fence}{info}\n{}\n{fence}", text.trim_end_matches('\n'))
-}
-
 /// `text` in a fence of at least three backticks, as fastcore's `fenced` writes it
 fn fenced(text: &str, info: &str) -> String { fenced_ch(text, info, '`') }
 
-static NL_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n(?:\s*\n)*").expect("valid regex"));
+fn collapse_newlines(s: &str) -> String {
+    let (mut out, mut i) = (String::with_capacity(s.len()), 0);
+    while let Some(rel) = s[i..].find('\n') {
+        out.push_str(&s[i..i + rel]);
+        out.push('¶');
+        i += rel + 1;
+        while let Some(next) = s[i..].find('\n') && s[i..i + next].chars().all(char::is_whitespace) { i += next + 1; }
+    }
+    out.push_str(&s[i..]);
+    out
+}
 
 fn fmt_param(v: &Value) -> String {
-    let raw = val_str(v);
-    let collapsed = NL_RUN.replace_all(&raw, "¶");
+    let collapsed = collapse_newlines(&val_str(v));
     let mut cs = collapsed.chars();
     let head: String = cs.by_ref().take(40).collect();
     let s = if cs.next().is_some() { format!("{head}…") } else { head };
@@ -429,7 +424,8 @@ fn fmt_param(v: &Value) -> String {
 }
 
 fn code_span(txt: &str) -> String {
-    let ticks = fence_ch(txt, 1, '`');
+    let n = txt.split(|c| c != '`').map(|r| r.chars().count()).max().unwrap_or(0) + 1;
+    let ticks: String = std::iter::repeat_n('`', n).collect();
     let pad = if txt.contains('`') { " " } else { "" };
     format!("{ticks}{pad}{txt}{pad}{ticks}")
 }

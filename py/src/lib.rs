@@ -71,8 +71,7 @@ fn turns(turns: &str) -> PyResult<String> { Ok(ser(input::turns(de(turns)?))) }
 #[pyfunction]
 #[pyo3(signature = (nb, prompt, crafts="[]"))]
 fn references(nb: &str, prompt: &str, crafts: &str) -> PyResult<String> {
-    let r = input::references(&de(nb)?, prompt, &de::<Vec<input::Craft>>(crafts)?).map_err(PyValueError::new_err)?;
-    Ok(ser(serde_json::json!({"vars": r.vars, "cmds": r.cmds, "tools": r.tools})))
+    Ok(ser(input::references(&de(nb)?, prompt, &de::<Vec<input::Craft>>(crafts)?).map_err(PyValueError::new_err)?))
 }
 
 /// External media links marked #ai in a note or prompt
@@ -93,7 +92,7 @@ fn cell_reply(cell: &str) -> PyResult<Option<String>> { let cell = de(cell)?; Ok
 
 /// The sigil references in `cell`, as `{vars, cmds, tools}`
 #[pyfunction]
-fn cell_refs(cell: &str) -> PyResult<String> { let r = cells::refs(&de(cell)?); Ok(ser(serde_json::json!({"vars": r.vars, "cmds": r.cmds, "tools": r.tools}))) }
+fn cell_refs(cell: &str) -> PyResult<String> { Ok(ser(cells::refs(&de(cell)?))) }
 
 /// A prompt as the model reads it: the instruction to answer, then the prompt with its id `sid`
 #[pyfunction]
@@ -139,19 +138,17 @@ fn count_tokens(text: &str) -> u64 { tokens::count(text) }
 #[pyfunction]
 fn image_parts(outputs: &str, caps: &str) -> PyResult<String> { let outs: Vec<Value> = de(outputs)?; Ok(ser(output::stored_image_parts(&outs, &de(caps)?))) }
 
-fn result_json(r: output::ToolResult) -> String { ser(serde_json::json!({"output": r.output, "text": r.text, "full": r.full, "md": r.md})) }
-
 /// A tool result from output text and its image parts, as `{output, text, full, md}`
 #[pyfunction]
 #[pyo3(signature = (text, parts, full=false, md=false))]
-fn merge(text: String, parts: &str, full: bool, md: bool) -> PyResult<String> { Ok(result_json(output::merge(text, de(parts)?, full, md))) }
+fn merge(text: String, parts: &str, full: bool, md: bool) -> PyResult<String> { Ok(ser(output::merge(text, de(parts)?, full, md))) }
 
 /// The result of a tool call from its notebook `outputs`, as `{output, text, full, md}`. `code` is true when the tool ran code, so a lone `str` repr reads as the string.
 #[pyfunction]
 #[pyo3(signature = (outputs, caps, code=false))]
 fn tool_result(outputs: &str, caps: &str, code: bool) -> PyResult<String> {
     let outs: Vec<Value> = de(outputs)?;
-    Ok(result_json(output::tool_result(output::stored(&outs), &de(caps)?, code)))
+    Ok(ser(output::tool_result(output::stored(&outs), &de(caps)?, code)))
 }
 
 /// The prose and tool calls of saved reply `text`, as blocks
