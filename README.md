@@ -33,7 +33,7 @@ The Rust core is synchronous: `input::plan` fits the context and collects retain
 
 `references` returns sorted unique vars, commands and tools from the prompt's prefit context. An explicitly addressed prompt contributes even when skipped. The host evaluates variables and supplies tool schemas.
 
-For a full transcript, use `input::transcript` in Rust. As with `input::plan`, fetch the URLs in `Plan::remote_urls` before rendering. `Plan::turns` groups the visible cells through each saved reply, including the last one. `Plan::chat` splits each tool call and its result into consecutive chat messages with the original ID. Both accept plain prompts or prompts with the instruction envelope. Python exposes these conversions as `dlg2hist` and `dlg2chat`. For individual cells, use `cell_turn` and `input::group_turns`.
+For a full transcript, use `input::transcript` in Rust. As with `input::plan`, fetch the URLs in `Plan::remote_urls` before rendering. `Plan::turns` groups the visible cells through each saved reply, including the last one. `Plan::chat` splits each tool call and its result into consecutive chat messages with the original ID. Both accept plain prompts or prompts with the instruction envelope. Python exposes these conversions as `dlg2hist` and `dlg2chat`. In Rust, use `input::turn` and `input::group_turns` for individual cells.
 
 `build` estimates tokens by character class, calibrated against OpenAI's o200k tokenizer, and adds a margin for other providers' tokenizers. `count_tokens` gives the estimate for any text: `count_tokens('def fetch_daily(lat, lon): pass')` is 9.
 
@@ -47,7 +47,7 @@ A saved reply is Markdown, with each tool call and its result in a fenced `json 
 
 ## Dialogs and chats
 
-`dlg2chat` turns a dialog into chat messages, with each reply's tool calls as real parts, and `chat2dlg` turns chat messages back into a dialog. `reply2dlg` turns one reply into a dialog of notes and code that calls the tools, which `dlg2reply` turns back into the reply. `hist_xml`, `to_media` and `to_parts` give one message as a model reads it.
+`dlg2chat` turns a dialog into chat messages, with each reply's tool calls as real parts, and `chat2dlg` turns chat messages back into a dialog. `reply2dlg` turns one reply into a dialog of notes and code that calls the tools, which `dlg2reply` turns back into the reply. `hist_xml` and `to_parts` give one message as a model reads it.
 
 `dlg2md` writes a dialog as one Markdown document: notes as they are, code in language fences with its outputs in `::: output` divs, and each prompt and its reply in `::: prompt` and `::: reply` divs. `msg2md` writes one message. Both accept `language='python'` and inline stored attachments referenced by notes, prompts and replies; ordinary file links remain links.
 

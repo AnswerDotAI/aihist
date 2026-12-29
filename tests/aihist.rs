@@ -149,6 +149,20 @@ fn markdown_text_and_python_exports() {
     assert_eq!(msgs2py(cells, false), "x = 1");
     let full = msgs2py(cells, true);
     assert!(full.contains("# --- Cell: p1 (prompt) ---") && full.contains("#> ok") && full.contains("# --- Assistant Response ---"));
+
+    let unanswered = aihist::cells::prompt("p2", "Pending");
+    let tool_only = json!({"id": "p3", "cell_type": "code", "metadata": {"solveit_ai": true}, "source": "%%prompt\nRun",
+        "outputs": [{"output_type": "display_data", "data": {"text/markdown": "```json {.tool}\n{\"id\":\"t1\",\"name\":\"py\",\"args\":{},\"result\":\"2\"}\n```"}}]});
+    let interrupted = json!({"id": "p4", "cell_type": "code", "metadata": {"solveit_ai": true}, "source": "%%prompt\nStop",
+        "outputs": [{"output_type": "display_data", "data": {"text/markdown": "Half\n*[Response interrupted]*"}}]});
+    let multi_code = json!({"id": "c2", "cell_type": "code", "source": "plot()", "outputs": [
+        {"output_type": "stream", "name": "stdout", "text": "one\n"}, {"output_type": "display_data", "data": {"image/png": "AAAA"}},
+        {"output_type": "execute_result", "data": {"text/plain": "2"}}
+    ]});
+    assert_eq!((msg2text(&unanswered, "output").unwrap(), msg2text(&tool_only, "output").unwrap()), (String::new(), String::new()));
+    assert!(!msgs2py(&[unanswered, tool_only], true).contains("# --- Assistant Response ---"));
+    assert_eq!(msg2text(&interrupted, "output").unwrap(), "Half\n*[Response interrupted]*");
+    assert_eq!(msg2text(&multi_code, "output").unwrap(), "<stdout>\none\n</stdout>\n<execute_result>\n2\n</execute_result>");
 }
 
 #[cfg(feature = "full")]
@@ -238,21 +252,6 @@ fn apply_event_updates_reply_and_usage() {
     assert!(inc.response.is_some() && inc.shown.contains("content filter"));
     assert!(r.apply_event(&json!({"type": "response.incomplete", "response": {}})).unwrap().shown.contains("token limit"));
     assert_eq!(r.apply_event(&json!({"type": "error", "code": "rate_limit", "message": "slow"})).unwrap_err(), "rate_limit: slow");
-}
-
-#[cfg(feature = "full")]
-#[test]
-fn title_input_and_clean_title() {
-    assert_eq!(aihist::title_input(&[json!({"cell_type": "code", "source": "  ", "outputs": []})]), None);
-    let cells = [
-        json!({"cell_type": "code", "source": "x = 1", "outputs": [{"output_type": "stream", "name": "stdout", "text": "2\n"}]}),
-        json!({"cell_type": "markdown", "source": "é".repeat(8100)}),
-    ];
-    let got = aihist::title_input(&cells).unwrap();
-    assert!(got.starts_with("code: x = 1\n\nOutput: 2") && got.chars().count() == 8000);
-    assert_eq!(aihist::clean_title("  \"foo/bar\\baz\t\n\x07qux\"  ").as_deref(), Some("foo bar baz qux"));
-    assert_eq!(aihist::clean_title(&"a".repeat(90)).unwrap().len(), 80);
-    assert_eq!((aihist::clean_title("  /\\ "), aihist::clean_title("\".hidden\""), aihist::clean_title("..")), (None, None, None));
 }
 
 #[test]
