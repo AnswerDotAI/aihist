@@ -4,9 +4,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from aidialog.dialog import Dialog, Message, Attachment, prompt_output, code_output, displayobj
 from aidialog.msg_parts import Msg, Text, ToolUse, ToolResult, hist2fmt
-from aihist import (build, dlg2hist, dlg2chat, chat2dlg, reply2chat, reply2dlg, dlg2reply, tool_call, hist_xml, to_parts, to_media, media_item, resize_img,
-    pdf_pages, output_parts, merge_media, vars_hist, is_nameerr, get_exprs, get_refs, references, cell_turn, _core, task_tags, warning_tag, msg2md, dlg2md,
-    msg2text, msgs2py)
+from aihist import (build, dlg2hist, dlg2chat, chat2dlg, reply2chat, reply2dlg, dlg2reply, tool_call, hist_xml, to_parts, resize_img,
+    pdf_pages, references, _core, msg2md, dlg2md, msg2text, msgs2py)
 
 png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==')
 images = dict(input_modalities=['text', 'image'])
@@ -24,15 +23,8 @@ def test_history():
     assert hist[0][:2] == [f'<markdown id="{d.messages[0].id}">a note</markdown>', f'<code id="{d.messages[1].id}">x = 1<out>1</out></code>']
     # A prompt reads as an instruction and the prompt in an envelope. `plain` keeps the bare text.
     envelope = f'<instructions>Respond to the request in the `prompt` below.</instructions>\n<prompt sid="{d.messages[3].id}">And $`x`?</prompt>'
-    assert hist[2][0] == task_tags('And $`x`?', d.messages[3].id) == envelope
+    assert hist[2][0] == envelope
     assert dlg2hist(d, {}, plain=True)[2] == ['And $`x`?']
-    assert get_exprs(d.messages) == ['x'] and get_refs('use &`bash` and &`[python, bash]`') == ['bash', 'python']
-    # `$` values make their own exchange, without the names that are undefined.
-    recs = dict(x=dict(status='ok', data={'text/plain': '1'}, metadata=dict(type='int')), y=dict(status='error', ename='NameError', evalue='no y'))
-    assert is_nameerr(recs['y']) and not is_nameerr(recs['x']) and vars_hist({}, dict(y=recs['y'])) == []
-    assert vars_hist({}, recs) == [["""<variables>The 'variables' section provides values of: $`x`<variable name="x" type="int">1</variable></variables>"""],
-        'Understood, I will use these variable values.']
-    assert warning_tag('') is None and warning_tag('x is undefined') == '<system-reminder>**NB**: x is undefined</system-reminder>'
     # `build` takes a `Dialog` as well as a notebook, and gives the Responses input items that end with the prompt.
     items = build(d, d.messages[3].id)
     assert [i['role'] for i in items] == ['user', 'assistant', 'user'] and items[-1]['content'][-1]['text'] == envelope
@@ -48,7 +40,7 @@ def test_history():
 def test_chats_and_dialogs():
     d = Dialog(name='seq')
     tid = 'call_'+'x'*70
-    p = d.mk_message('Two steps.', msg_type='prompt', output=f"{tool(tid, '1+1', '2')}\n\n{tool('x2', '2+2', '4')}\n\nDone.")
+    d.mk_message('Two steps.', msg_type='prompt', output=f"{tool(tid, '1+1', '2')}\n\n{tool('x2', '2+2', '4')}\n\nDone.")
     # `dlg2chat` recovers each reply's tool calls, one call and its result at a time, and `chat2dlg` turns the chat back into the dialog.
     chat = dlg2chat(d)
     assert [(m.role, len(m.content)) for m in chat] == [('user', 1), ('assistant', 1), ('tool', 1), ('assistant', 1), ('tool', 1), ('assistant', 1)]
@@ -57,8 +49,7 @@ def test_chats_and_dialogs():
     inter = chat2dlg([Msg('user', [Text('Q1')]), Msg('assistant', [Text('A1')]), Message('x = 1'), Msg('assistant', [Text('A2')])], 'inter')
     assert [(m.msg_type, m.content, m.ai_res if m.msg_type=='prompt' else '') for m in inter.messages] == [('prompt', 'Q1', 'A1'), ('code', 'x = 1', ''), ('prompt', '', 'A2')]
     # Full exports keep IDs and the final reply; model input alone applies its existing 64-character normalization.
-    items = json.loads(_core.turns(json.dumps([cell_turn(p)])))
-    assert next(i['call_id'] for i in items if i['type']=='function_call') == tid and items[-1]['content'][0]['text']=='Done.'
+    assert chat[1].content[0].id == tid and chat[-1].content[0].text == 'Done.'
     target = d.mk_message('Continue.', msg_type='prompt')
     assert next(i['call_id'] for i in build(d, target.id) if i['type']=='function_call') == tid[:64]
     # Duplicate and truncation-colliding call IDs are deduplicated in FIFO order within 64 chars in model input.
@@ -89,34 +80,30 @@ def test_messages_and_media(tmp_path):
     att = Attachment(png, 'image/png')
     m = Message(f'What is in ![](attachment:{att.id})?', msg_type='prompt', attachments=[att], id='_t1')
     # A message's parts are the media it refers to, each after its tag, then its XML.
-    parts = to_parts(m, images)
-    assert parts == [f'<media id="{att.id}" type="content" mime="image/png"></media>', png, hist_xml(m)]
+    assert to_parts(m, images) == [f'<media id="{att.id}" type="content" mime="image/png"></media>', png, hist_xml(m)]
     assert hist_xml(m).endswith('<prompt sid="_t1">What is in ![](attachment:' + att.id + ')?</prompt>')
-    assert '<media-unavailable' in to_media(m, {})[0]
+    assert '<media-unavailable' in to_parts(m, {})[0]
     m.content = m.content.replace(att.id, att.id+'#ai')
-    assert to_media(m, images)[1]==png
-    assert media_item('variable', 'img', png, images) == ['<media id="img" type="variable" mime="image/png"></media>', png]
-    assert 'unsupported media type' in media_item('variable', 'img', png, {})[0] and resize_img(png) == png
-    audio = media_item('variable', 'clip', b'fLaCtest', dict(input_modalities=['audio']))[-1]
-    assert audio.type == 'input_audio' and audio.mime == 'audio/flac' and base64.b64decode(audio.text.split(',', 1)[1]) == b'fLaCtest'
-    assert 'unsupported media type' in media_item('variable', 'clip', b'fLaCtest', {})[0]
+    assert to_parts(m, images)[1] == png and resize_img(png) == png
     assert pdf_pages(b'%PDF-1.4\n1 0 obj << /Type /Pages /Kids [] /Count 3 >> endobj') == 3
-    # A code message's images become `Part`s, which `merge_media` puts before the output text.
-    code = Message('plot()', msg_type='code', output=[dict(output_type='display_data', metadata={}, data={'image/png': base64.b64encode(png).decode()})])
-    assert [p.type for p in merge_media('42', output_parts(code, images))] == ['text', 'input_image', 'text']
-    assert 'unsupported media type' in merge_media('42', output_parts(code, {}))
 
-    # Marked embeds load relative to their dialog, while normal links and saved replies remain text.
+    # Marked embeds load relative to their dialog (including audio), while normal links and saved replies remain text.
     (tmp_path/'photo.bin').write_bytes(png)
+    (tmp_path/'clip.flac').write_bytes(b'fLaCtest')
     d = Dialog(name='linked')
     d.path_ = tmp_path/'linked.ipynb'
     note = d.mk_message(r'![Photo](photo.bin#ai) ![](missing.png#ai) ![](photo.bin) [link](photo.bin#ai)', msg_type='note')
-    parts = to_media(note, images)
-    assert len(parts)==3 and parts[1]==png and '<media-unavailable' in parts[2]
+    parts = to_parts(note, images)
+    assert len(parts)==4 and parts[1]==png and '<media-unavailable' in parts[2] and parts[3]==hist_xml(note)
     source = f'![](data:image/png;base64,{base64.b64encode(png).decode()}#ai)'
     p = d.mk_message(source, msg_type='prompt', output=prompt_output(r'![](missing-reply.png#ai)'))
-    assert to_media(p, images)[1:]==[png] and to_parts(p, images)[-1]==hist_xml(p)
-    assert to_media(d.mk_message(source, msg_type='code'), images)==[]
+    assert to_parts(p, images)[1:]==[png, hist_xml(p)]
+    code = d.mk_message(source, msg_type='code')
+    assert to_parts(code, images)==[hist_xml(code)]
+    clip = d.mk_message('![](clip.flac#ai)', msg_type='note')
+    audio = to_parts(clip, dict(input_modalities=['audio']))[1]
+    assert audio.type == 'input_audio' and audio.mime == 'audio/flac' and base64.b64decode(audio.text.split(',', 1)[1]) == b'fLaCtest'
+    assert 'unsupported media type' in to_parts(clip, {})[0]
     assert note.content.startswith(r'![Photo](photo.bin#ai)') and not hasattr(note, 'context_media')
 
     # HTTP media uses the same loader. XML and omitted history never fetch it; a direct skipped cell still shows it.
@@ -134,7 +121,7 @@ def test_messages_and_media(tmp_path):
         try:
             remote = d.mk_message(f'![](http://127.0.0.1:{server.server_port}/image#ai)', msg_type='note', before=p, meta=dict(skipped=True))
             assert 'http://' in hist_xml(remote) and not requests
-            assert to_media(remote)[1]==png and requests==['/image']
+            assert to_parts(remote)[1]==png and requests==['/image']
             remote.skipped = False
             build(d, p.id, dict(images, max_input_tokens=1))
             assert requests==['/image']

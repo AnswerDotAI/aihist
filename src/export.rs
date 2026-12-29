@@ -3,9 +3,9 @@
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde_json::Value;
 
-use nbmini::{directives::is_exported, output::{fenced, render_md, render_outputs_ai, render_text}, text_str};
+use nbmini::{directives::is_exported, output::{fenced, render_md, render_text}, text_str};
 
-use crate::cells::{self, ai_fmt, kind, outputs, saved_reply, truthy};
+use crate::cells::{self, kind, outputs, saved_reply, truthy};
 use crate::reply::{TOOL_INFO, USAGE_INFO, fmt_tools, strip_blocks};
 
 /// Characters encoded by Python's `urllib.parse.quote(s)` (default `safe='/'`)
@@ -80,7 +80,8 @@ pub fn dlg2md(cells: &[Value], language: &str) -> String {
 
 fn plain_output(cell: &Value) -> String {
     match kind(cell) {
-        "prompt" => ai_fmt(&strip_blocks(&saved_reply(cell), &[TOOL_INFO, USAGE_INFO])), "code" => render_outputs_ai(outputs(cell), false), _ => String::new()
+        "prompt" => strip_blocks(&saved_reply(cell), &[TOOL_INFO, USAGE_INFO]).trim().into(), "code" => render_text(outputs(cell), false, false),
+        _ => String::new()
     }
 }
 
@@ -107,12 +108,10 @@ pub fn msgs2py(cells: &[Value], full: bool) -> String {
         let id = cell["id"].as_str().unwrap_or("");
         parts.push(format!("# --- Cell: {id} ({typ}) ---"));
         parts.push(if typ == "code" { source } else { comment_lines(&source, "#") });
-        if typ == "code" {
-            let out = plain_output(cell);
-            if !out.is_empty() { parts.push(comment_lines(&out, "#>")); }
-        } else if typ == "prompt" && !outputs(cell).is_empty() {
-            parts.push("# --- Assistant Response ---".to_owned());
-            parts.push(comment_lines(&plain_output(cell), "#"));
+        let out = comment_lines(&plain_output(cell), if typ == "code" { "#>" } else { "#" });
+        if !out.is_empty() {
+            if typ == "prompt" { parts.push("# --- Assistant Response ---".to_owned()); }
+            parts.push(out);
         }
     }
     parts.join("\n\n")
