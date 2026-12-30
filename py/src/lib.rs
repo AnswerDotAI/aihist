@@ -35,9 +35,10 @@ fn build(py: Python<'_>, prompt: &str, media_path: Option<PathBuf>, fetch: Optio
 #[pyo3(signature = (cell, caps, media_path=None, fetch=None))]
 fn cell_parts(py: Python<'_>, cell: &str, caps: &str, media_path: Option<PathBuf>, fetch: Option<&Bound<'_, PyAny>>) -> PyResult<String> {
     let (cell, caps): (Value, Caps) = (de(cell)?, de(caps)?);
-    let fetched = fetch_urls(&media::remote_urls(cells::media_refs(&cell)), fetch)?;
+    let input = cells::CellInput::new(&cell);
+    let fetched = fetch_urls(&media::remote_urls(input.links.iter().cloned()), fetch)?;
     let path = media_path.as_deref().unwrap_or(Path::new(""));
-    Ok(py.detach(|| ser(input::turn(&Value::Null, &cell, &caps, &media::Context { root: None, path, fetched: &fetched }).parts)))
+    Ok(py.detach(|| ser(input.parts(&Value::Null, &caps, &media::Context { root: None, path, fetched: &fetched }, false))))
 }
 
 /// Full transcript with prompt envelopes or bare prompts and a path per source cell.

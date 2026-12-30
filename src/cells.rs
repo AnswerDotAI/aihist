@@ -60,22 +60,34 @@ pub fn refs(cell: &Value) -> CellRefs {
     res
 }
 
-/// Attachments a message refers to: `![...](attachment:id)` and `<!-- last_output:uuid -->`
+/// A message and its image destinations, shared by prefetch and model input.
 #[cfg(feature = "full")]
-static ATT_REF: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\(attachment:([^)]+)\)|<!-- last_output:([0-9a-f-]{36}) -->").expect("a valid regex"));
+pub struct CellInput<'a> { cell: &'a Value, pub(crate) msg: Msg, attachments: HashSet<String>, pub links: Vec<String> }
 
-#[cfg(feature = "full")] static MEDIA_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\(([^)#]+)#ai\)").expect("a valid regex"));
+#[cfg(feature = "full")]
+impl<'a> CellInput<'a> {
+    pub fn new(cell: &'a Value) -> Self { Self::with_msg(cell, msg(cell)) }
+
+    pub(crate) fn with_msg(cell: &'a Value, msg: Msg) -> Self {
+        static LAST_OUTPUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<!-- last_output:([0-9a-f-]{36}) -->").unwrap());
+        let mut attachments: HashSet<_> = LAST_OUTPUT.captures_iter(&msg.content).map(|c| c[1].to_string()).collect();
+        let mut links = Vec::new();
+        if matches!(msg.typ, "note" | "prompt") {
+            for node in mdhtml::inlines(&msg.content, &Default::default()) {
+                let mdhtml::InlineData::Image { url, .. } = node.data else { continue };
+                let marked = url.strip_suffix("#ai");
+                if let Some(id) = marked.unwrap_or(&url).strip_prefix("attachment:") {
+                    attachments.insert(percent_encoding::percent_decode_str(id).decode_utf8_lossy().into_owned());
+                } else if let Some(link) = marked { links.push(link.into()); }
+            }
+        }
+        Self { cell, msg, attachments, links }
+    }
+}
 
 /// External media links marked #ai, in source order, from a note or prompt's content.
 #[cfg(feature = "full")]
-pub fn media_refs(cell: &Value) -> Vec<String> { links(cell, &content(cell)) }
-
-#[cfg(feature = "full")]
-pub(crate) fn links(cell: &Value, source: &str) -> Vec<String> {
-    if cell["cell_type"] != "markdown" && !is_prompt(cell) { return vec![]; }
-    MEDIA_REF.captures_iter(source).map(|c| c[1].to_owned()).filter(|s| !s.starts_with("attachment:")).collect()
-}
+pub fn media_refs(cell: &Value) -> Vec<String> { CellInput::new(cell).links }
 
 /// A cell's attachments: its own, or for a code cell, the notebook's `metadata.attachments` entry for its id. nbformat allows attachments only on markdown and raw cells, so aidialog's notebook format keeps a code cell's there.
 pub fn stored_atts<'a>(nb: &'a Value, cell: &'a Value) -> Option<&'a Map<String, Value>> {
@@ -210,35 +222,30 @@ pub fn xml(cell: &Value, m: &Msg) -> String {
 }
 
 #[cfg(feature = "full")]
-fn source_media(nb: &Value, cell: &Value, source: &str, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
-    let refs: HashSet<&str> =
-        ATT_REF.captures_iter(source).filter_map(|c| c.get(1).or_else(|| c.get(2))).map(|g| g.as_str().strip_suffix("#ai").unwrap_or(g.as_str())).collect();
-    let mut res = vec![];
-    for (id, a) in stored_atts(nb, cell).into_iter().flatten().filter(|(id, _)| refs.contains(id.as_str())) {
-        let entry = a.as_object().and_then(|o| o.iter().next());
-        let data = entry.map(|(_, v)| text_str(v)).ok_or_else(|| "media data unavailable".to_string()).and_then(|s| media::decode(&s));
-        res.extend(media::item("content", id, data, entry.map(|(mime, _)| mime.as_str()), caps));
+impl CellInput<'_> {
+    fn media(&self, nb: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
+        let mut res = vec![];
+        for (id, a) in stored_atts(nb, self.cell).into_iter().flatten().filter(|(id, _)| self.attachments.contains(id.as_str())) {
+            let entry = a.as_object().and_then(|o| o.iter().next());
+            let data = entry.map(|(_, v)| text_str(v)).ok_or_else(|| "media data unavailable".to_string()).and_then(|s| media::decode(&s));
+            res.extend(media::item("content", id, data, entry.map(|(mime, _)| mime.as_str()), caps));
+        }
+        for reference in &self.links { res.extend(media::item("content", reference, media::load(reference, ctx), None, caps)); }
+        if self.msg.typ == "code" { res.extend(output::stored_image_parts(outputs(self.cell), caps)); }
+        res
     }
-    for reference in links(cell, source) { res.extend(media::item("content", &reference, media::load(&reference, ctx), None, caps)); }
-    res
+
+    pub fn parts(&self, nb: &Value, caps: &Caps, ctx: &media::Context<'_>, plain: bool) -> Vec<Value> {
+        let mut res = self.media(nb, caps, ctx);
+        res.push(text(if plain && self.msg.typ == "prompt" { self.msg.content.clone() } else { xml(self.cell, &self.msg) }));
+        res
+    }
 }
 
 /// Referenced attachments, marked links, then code output images.
 #[cfg(feature = "full")]
-pub fn media(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
-    let mut res = source_media(nb, cell, &content(cell), caps, ctx);
-    if cell["cell_type"] == "code" && !is_prompt(cell) { res.extend(output::stored_image_parts(outputs(cell), caps)); }
-    res
-}
+pub fn media(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { CellInput::new(cell).media(nb, caps, ctx) }
 
 /// Cell `cell` of notebook `nb` as a model reads it: its media, then its XML.
 #[cfg(feature = "full")]
-pub fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { parts_with(nb, cell, &msg(cell), caps, ctx, false) }
-
-#[cfg(feature = "full")]
-pub(crate) fn parts_with(nb: &Value, cell: &Value, m: &Msg, caps: &Caps, ctx: &media::Context<'_>, plain: bool) -> Vec<Value> {
-    let mut res = source_media(nb, cell, &m.content, caps, ctx);
-    if m.typ == "code" { res.extend(output::stored_image_parts(outputs(cell), caps)); }
-    res.push(text(if plain && m.typ == "prompt" { m.content.clone() } else { xml(cell, m) }));
-    res
-}
+pub fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { CellInput::new(cell).parts(nb, caps, ctx, false) }

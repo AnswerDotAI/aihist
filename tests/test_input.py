@@ -24,8 +24,8 @@ def fixture():
         out('execute_result', execution_count=1, data={'text/plain': "'all\\ndone'"})])
     d.mk_message('<b>raw</b>', msg_type='raw')
     d.mk_message('A secret', msg_type='note', meta=dict(skipped=True))
-    att = Attachment(png, 'image/png')
-    d.mk_message(f'What is in ![](attachment:{att.id})?', msg_type='prompt', output=prompt_output('A dot.')).attachments = [att]
+    att = Attachment(png, 'image/png', 'Q1 chart.png')
+    d.mk_message(r'What is in ![](attachment:Q1%20chart.png#ai "Q1")?', msg_type='prompt', output=prompt_output('A dot.')).attachments = [att]
     reply = f"Let me check.\n\n{tool('t1', 'w=1', '1')}\n\n{tool('t2', 'h=2', '2')}\n\nIt is 1 by 2.\n\n```json {{.usage}}\n{{}}\n```"
     d.mk_message('Measure it.', msg_type='prompt', output=prompt_output(reply))
     d.mk_message('1/0', meta={'nbdev': {'export': 'true'}}, output=[
