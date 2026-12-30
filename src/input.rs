@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::Caps;
 use nbmini::text_str;
 
-use crate::cells::{CellRefs, Msg, ai_fmt, content, envelope, is_prompt, links, msg, parts_with, refs as cell_refs, shown, stored_atts, truthy};
+use crate::cells::{CellInput, CellRefs, Msg, ai_fmt, content, envelope, is_prompt, msg, refs as cell_refs, shown, stored_atts, truthy};
 use crate::media::{self, escape, text, xml_attr};
 use crate::{reply, tokens};
 
@@ -67,8 +67,8 @@ fn cell_tok(nb: &Value, c: &Value) -> u64 { scaled(tokens::total(c, stored_atts(
 
 /// One cell's model parts and its normalized saved reply, with complete call IDs.
 pub fn turn(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Turn {
-    let m = msg(cell);
-    Turn { parts: parts_with(nb, cell, &m, caps, ctx, false), reply: (m.typ == "prompt").then(|| ai_fmt(&m.out)), cache: false }
+    let input = CellInput::new(cell);
+    Turn { parts: input.parts(nb, caps, ctx, false), reply: (input.msg.typ == "prompt").then(|| ai_fmt(&input.msg.out)), cache: false }
 }
 
 /// Sorted unique references from shown preceding cells, the addressed prompt, and every CRAFT cell, before fitting.
@@ -195,10 +195,12 @@ impl Prepared {
     }
 }
 
-enum Step<'a> { Ready(Turn), Cell { nb: &'a Value, cell: &'a Value, msg: Msg, path: Option<&'a Path>, reply: bool, cache: bool } }
+enum Step<'a> { Ready(Turn), Cell { nb: &'a Value, input: CellInput<'a>, path: Option<&'a Path>, reply: bool, cache: bool } }
 
 impl<'a> Step<'a> {
-    fn cell(nb: &'a Value, cell: &'a Value, msg: Msg, path: Option<&'a Path>, reply: bool) -> Self { Self::Cell { nb, cell, msg, path, reply, cache: false } }
+    fn cell(nb: &'a Value, cell: &'a Value, msg: Msg, path: Option<&'a Path>, reply: bool) -> Self {
+        Self::Cell { nb, input: CellInput::with_msg(cell, msg), path, reply, cache: false }
+    }
 }
 
 struct Prefix<'a> { steps: Vec<Step<'a>>, tokens: u64 }
@@ -222,7 +224,7 @@ pub fn transcript<'a>(nb: &'a Value, caps: &'a Caps, paths: &'a [Option<std::pat
     let cells = nb["cells"].as_array().ok_or("the notebook has no cells")?;
     let steps: Vec<_> = cells.iter().enumerate().filter(|(_, c)| shown(c))
         .map(|(i, cell)| Step::cell(nb, cell, msg(cell), paths.get(i).and_then(Option::as_deref), true)).collect();
-    if !matches!(steps.last(), Some(Step::Cell { msg: Msg { typ: "prompt", .. }, .. })) { return Err("the messages must end with a prompt".into()); }
+    if !matches!(steps.last(), Some(Step::Cell { input, .. }) if input.msg.typ == "prompt") { return Err("the messages must end with a prompt".into()); }
     Ok(Plan::new(steps, caps, None))
 }
 
@@ -232,7 +234,7 @@ pub struct Plan<'a> { steps: Vec<Step<'a>>, caps: &'a Caps, system: Option<&'a s
 impl<'a> Plan<'a> {
     fn new(steps: Vec<Step<'a>>, caps: &'a Caps, system: Option<&'a str>) -> Self {
         let remote_urls = media::remote_urls(steps.iter().filter_map(|s| match s {
-            Step::Cell { cell, msg, .. } => Some(links(cell, &msg.content)), _ => None
+            Step::Cell { input, .. } => Some(input.links.iter().cloned()), _ => None
         }).flatten());
         Self { steps, caps, system, remote_urls }
     }
@@ -244,9 +246,9 @@ impl<'a> Plan<'a> {
     pub fn turns(self, ctx: &media::Context<'_>, plain: bool) -> Vec<Turn> {
         group_turns(self.steps.into_iter().map(|step| match step {
             Step::Ready(turn) => turn,
-            Step::Cell { nb, cell, msg, path, reply, cache } => {
+            Step::Cell { nb, input, path, reply, cache } => {
                 let ctx = path.map_or(*ctx, |path| media::Context { path, ..*ctx });
-                Turn { parts: parts_with(nb, cell, &msg, self.caps, &ctx, plain), reply: (reply && msg.typ == "prompt").then(|| ai_fmt(&msg.out)), cache }
+                Turn { parts: input.parts(nb, self.caps, &ctx, plain), reply: (reply && input.msg.typ == "prompt").then(|| ai_fmt(&input.msg.out)), cache }
             }
         }))
     }

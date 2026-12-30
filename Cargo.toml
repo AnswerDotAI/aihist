@@ -28,6 +28,7 @@ full = [
     "dep:image-webp",
     "dep:jpeg-encoder",
     "dep:md-5",
+    "dep:mdhtml",
     "dep:mime_guess",
     "dep:png",
     "dep:regex",
@@ -41,6 +42,7 @@ flate2 = { version = "1", optional = true }
 image-webp = { version = "0.2", optional = true }
 jpeg-encoder = { version = "0.7", optional = true }
 md-5 = { version = "0.10", optional = true }
+mdhtml = { package = "mdhtml-crate", version = "0.3", default-features = false, optional = true }
 mime_guess = { version = "2", optional = true }
 nbmini = ">=0.1.0, <1"
 percent-encoding = "2"

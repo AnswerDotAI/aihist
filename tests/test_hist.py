@@ -92,7 +92,7 @@ def test_messages_and_media(tmp_path):
     (tmp_path/'clip.flac').write_bytes(b'fLaCtest')
     d = Dialog(name='linked')
     d.path_ = tmp_path/'linked.ipynb'
-    note = d.mk_message(r'![Photo](photo.bin#ai) ![](missing.png#ai) ![](photo.bin) [link](photo.bin#ai)', msg_type='note')
+    note = d.mk_message(r'![Photo](photo.bin#ai) ![](missing.png#ai "Title") ![](photo.bin) [link](photo.bin#ai)', msg_type='note')
     parts = to_parts(note, images)
     assert len(parts)==4 and parts[1]==png and '<media-unavailable' in parts[2] and parts[3]==hist_xml(note)
     source = f'![](data:image/png;base64,{base64.b64encode(png).decode()}#ai)'
