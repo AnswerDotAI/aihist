@@ -38,15 +38,23 @@ static PDF_COUNT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)/Type\s*/Pages[^>]*?/Count\s+(\d+)|/Count\s+(\d+)[^>]*?/Type\s*/Pages").expect("a valid regex"));
 static OBJ_STM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)/Type\s*/ObjStm.*?stream\r?\n").expect("a valid regex"));
 
+/// Maximum bytes inflated from one PDF `/ObjStm` stream when scanning for page counts.
+const MAX_OBJ_STM: u64 = 16 * 1024 * 1024;
+
+fn scan_pages(b: &[u8]) -> u64 {
+    PDF_COUNT.captures_iter(b).filter_map(|c| c.get(1).or(c.get(2)).and_then(|m| std::str::from_utf8(m.as_bytes()).ok()?.parse::<u64>().ok())).max()
+        .unwrap_or(0)
+}
+
 /// Page count of PDF `b`: the largest `/Count` on a `/Pages` node, in the clear or inside an inflated object stream.
 pub fn pdf_pages(b: &[u8]) -> u64 {
-    let inflated: Vec<Vec<u8>> = OBJ_STM.find_iter(b).map(|m| {
-        let mut out = vec![];
-        let _ = flate2::read::ZlibDecoder::new(&b[m.end()..]).read_to_end(&mut out);
-        out
-    }).collect();
-    std::iter::once(b).chain(inflated.iter().map(Vec::as_slice)).flat_map(|o| PDF_COUNT.captures_iter(o))
-        .filter_map(|c| c.get(1).or(c.get(2)).and_then(|m| std::str::from_utf8(m.as_bytes()).ok()?.parse::<u64>().ok())).max().unwrap_or(0)
+    let (mut best, mut buf) = (scan_pages(b), Vec::new());
+    for m in OBJ_STM.find_iter(b) {
+        buf.clear();
+        let _ = flate2::read::ZlibDecoder::new(&b[m.end()..]).take(MAX_OBJ_STM).read_to_end(&mut buf);
+        best = best.max(scan_pages(&buf));
+    }
+    best
 }
 
 /// Tokens for a mime bundle, an output's `data` or one attachment: its preferred text as text, `IMG_TOKENS` per raster image, `PDF_PAGE_TOKENS` per page of a PDF.

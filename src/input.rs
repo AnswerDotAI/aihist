@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::Caps;
 use nbmini::text_str;
 
-use crate::cells::{CellInput, CellRefs, Msg, ai_fmt, content, envelope, is_prompt, msg, refs as cell_refs, shown, stored_atts, truthy};
+use crate::cells::{CellInput, CellKind, CellRefs, Msg, ai_fmt, content, envelope, is_prompt, msg, refs as cell_refs, shown, stored_atts, truthy};
 use crate::media::{self, escape, text, xml_attr};
 use crate::{reply, tokens};
 
@@ -63,12 +63,12 @@ fn scaled(n: u64) -> u64 { (n as f64 * ALLOWANCE) as u64 }
 pub struct Turn { pub parts: Vec<Value>, pub reply: Option<String>, pub cache: bool }
 
 fn str_tok(s: &str) -> u64 { scaled(tokens::count(s)) }
-fn cell_tok(nb: &Value, c: &Value) -> u64 { scaled(tokens::total(c, stored_atts(nb, c))) }
+fn cell_tok(nb: &Value, c: &Value) -> u64 { scaled(tokens::total(c, stored_atts(Some(nb), c))) }
 
 /// One cell's model parts and its normalized saved reply, with complete call IDs.
 pub fn turn(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Turn {
     let input = CellInput::new(cell);
-    Turn { parts: input.parts(nb, caps, ctx, false), reply: (input.msg.typ == "prompt").then(|| ai_fmt(&input.msg.out)), cache: false }
+    Turn { parts: input.parts(Some(nb), caps, ctx, false), reply: (input.msg.typ == CellKind::Prompt).then(|| ai_fmt(&input.msg.out)), cache: false }
 }
 
 /// Sorted unique references from shown preceding cells, the addressed prompt, and every CRAFT cell, before fitting.
@@ -207,7 +207,9 @@ struct Prefix<'a> { steps: Vec<Step<'a>>, tokens: u64 }
 
 impl<'a> Prefix<'a> {
     fn turn(&mut self, parts: Vec<Value>, reply: Option<String>, cache: bool) {
-        self.tokens += parts.iter().map(|v| v["text"].as_str().map_or(tokens::IMG_TOKENS, str_tok)).sum::<u64>();
+        self.tokens += parts.iter().map(|v| {
+            if matches!(v["type"].as_str(), Some("input_text" | "output_text")) { str_tok(v["text"].as_str().unwrap_or_default()) } else { tokens::IMG_TOKENS }
+        }).sum::<u64>();
         self.steps.push(Step::Ready(Turn { parts, reply, cache }));
     }
     fn text(&mut self, s: String) { self.turn(vec![text(s)], None, false); }
@@ -224,7 +226,9 @@ pub fn transcript<'a>(nb: &'a Value, caps: &'a Caps, paths: &'a [Option<std::pat
     let cells = nb["cells"].as_array().ok_or("the notebook has no cells")?;
     let steps: Vec<_> = cells.iter().enumerate().filter(|(_, c)| shown(c))
         .map(|(i, cell)| Step::cell(nb, cell, msg(cell), paths.get(i).and_then(Option::as_deref), true)).collect();
-    if !matches!(steps.last(), Some(Step::Cell { input, .. }) if input.msg.typ == "prompt") { return Err("the messages must end with a prompt".into()); }
+    if !matches!(steps.last(), Some(Step::Cell { input, .. }) if input.msg.typ == CellKind::Prompt) {
+        return Err("the messages must end with a prompt".into());
+    }
     Ok(Plan::new(steps, caps, None))
 }
 
@@ -248,7 +252,8 @@ impl<'a> Plan<'a> {
             Step::Ready(turn) => turn,
             Step::Cell { nb, input, path, reply, cache } => {
                 let ctx = path.map_or(*ctx, |path| media::Context { path, ..*ctx });
-                Turn { parts: input.parts(nb, self.caps, &ctx, plain), reply: (reply && input.msg.typ == "prompt").then(|| ai_fmt(&input.msg.out)), cache }
+                Turn { parts: input.parts(Some(nb), self.caps, &ctx, plain),
+                    reply: (reply && input.msg.typ == CellKind::Prompt).then(|| ai_fmt(&input.msg.out)), cache }
             }
         }))
     }
@@ -320,14 +325,14 @@ pub fn plan<'a>(p: &'a Prompt) -> Result<Plan<'a>, String> {
     if !p.path.is_empty() { pre.text(format!("<dialog{}/>", xml_attr("path", &p.path))); }
     let warn = warning(&undef, &p.tool_errors, &p.craft_errors);
     let target = &all[at];
-    let extra = warn.as_deref().map_or(0, str_tok) + scaled(tokens::total_parts(target, stored_atts(&p.nb, target), !is_prompt(target)));
+    let extra = warn.as_deref().map_or(0, str_tok) + scaled(tokens::total_parts(target, stored_atts(Some(&p.nb), target), !is_prompt(target)));
     let budget = (p.caps.max_input_tokens.unwrap_or(WINDOW) as f64 * FILL) as u64;
     let dropped = fit_history(&p.nb, &all[..at], budget.saturating_sub(pre.tokens + extra), &mut pre.steps);
     if dropped > 0 {
         pre.text(reminder(&format!("Notify the user if relevant: {dropped} older non-pinned dialog message(s) were omitted to fit the model context.")));
     }
     if let Some(w) = warn { pre.text(w); }
-    let target_msg = if is_prompt(target) { Msg { typ: "prompt", content: content(target), out: String::new() } } else { msg(target) };
+    let target_msg = if is_prompt(target) { Msg { typ: CellKind::Prompt, content: content(target), out: String::new() } } else { msg(target) };
     pre.steps.push(Step::cell(&p.nb, target, target_msg, None, false));
     Ok(Plan::new(pre.steps, &p.caps, p.instructions.as_deref()))
 }

@@ -257,41 +257,46 @@ fn response_usage(r: &Value) -> Usage {
 
 #[derive(Debug)]
 enum Row { Text(String), Pending(Call), Tool(String) }
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum StreamKind { #[default] Empty, Thinking, Text, Block }
+
+impl StreamKind {
+    /// A blank line between different stream items, and between blocks.
+    fn sep(&mut self, next: Self) -> &'static str {
+        if matches!((std::mem::replace(self, next), next), (Self::Empty, _) | (Self::Thinking, Self::Thinking) | (Self::Text, Self::Text)) { "" }
+        else { "\n\n" }
+    }
+}
+
 /// A turn's reply as it streams in. Each method returns the text to show on the stream, and `finish` gives the reply to store.
 #[derive(Debug, Default)]
-pub struct Reply { rows: Vec<Row>, pub usage: Usage, pub has_local_call: bool, last_thinking: Option<bool> }
+pub struct Reply { rows: Vec<Row>, pub usage: Usage, pub has_local_call: bool, last: StreamKind }
 
 impl Reply {
-    /// A blank line when the stream crosses between thinking and other text
-    fn sep(&mut self, thinking: bool) -> &'static str {
-        let crossed = self.last_thinking.is_some_and(|t| t != thinking);
-        self.last_thinking = Some(thinking);
-        if crossed { "\n\n" } else { "" }
-    }
-
     /// Add text the model wrote
     pub fn text(&mut self, delta: &str) -> String {
+        if delta.is_empty() { return String::new(); }
         match self.rows.last_mut() { Some(Row::Text(t)) => t.push_str(delta), _ => self.rows.push(Row::Text(delta.into())) }
-        format!("{}{delta}", self.sep(false))
+        format!("{}{delta}", self.last.sep(StreamKind::Text))
     }
 
     /// Show that the model is thinking. Thinking isn't stored.
-    pub fn thinking(&mut self) -> String { format!("{}🧠", self.sep(true)) }
+    pub fn thinking(&mut self) -> String { format!("{}🧠", self.last.sep(StreamKind::Thinking)) }
 
     /// Reserve the call's position. Some providers repeat the start while a server call runs.
     pub fn begin(&mut self, c: Call) -> String {
         if c.server && self.rows.iter().any(|r| matches!(r, Row::Pending(p) if p.id == c.id)) { return String::new(); }
         self.has_local_call |= !c.server;
-        self.last_thinking = Some(false);
+        let sep = self.last.sep(StreamKind::Block);
         if let Some(t) = &c.text {
             let block = tool_block(&c, t);
-            let shown = format!("\n\n{block}\n\n");
+            let shown = format!("{sep}{block}");
             self.rows.push(Row::Tool(block));
             return shown;
         }
         let row = pending(&c);
         self.rows.push(Row::Pending(c));
-        format!("\n\n{row}\n\n")
+        format!("{sep}{row}")
     }
 
     /// Fill the first unfinished call with this ID. Server results appear on the final redraw.
@@ -301,7 +306,7 @@ impl Reply {
                 c.md = result.md;
                 c.full = result.full;
                 let block = tool_block(c, &result.text);
-                let shown = if c.server { String::new() } else { format!("\n\n{block}\n") };
+                let shown = if c.server { String::new() } else { format!("{}{block}", self.last.sep(StreamKind::Block)) };
                 *row = Row::Tool(block);
                 return shown;
             }

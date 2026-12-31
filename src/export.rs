@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use nbmini::{directives::is_exported, output::{fenced, render_md, render_text}, text_str};
 
-use crate::cells::{self, kind, outputs, saved_reply, truthy};
+use crate::cells::{self, CellKind, kind, outputs, saved_reply, truthy};
 use crate::reply::{TOOL_INFO, USAGE_INFO, fmt_tools, strip_blocks};
 
 /// Characters encoded by Python's `urllib.parse.quote(s)` (default `safe='/'`)
@@ -18,10 +18,9 @@ fn quote_att(id: &str) -> String { utf8_percent_encode(id, QUOTE_SET).to_string(
 /// Rewrite `attachment:` references in `text` as data URIs from `cell`'s stored attachments
 fn inline_atts(nb: Option<&Value>, cell: &Value, mut text: String) -> String {
     if !text.contains("attachment:") { return text; }
-    let atts = nb.and_then(|n| cells::stored_atts(n, cell)).or_else(|| cell["attachments"].as_object());
-    let Some(atts) = atts else { return text; };
+    let Some(atts) = cells::stored_atts(nb, cell) else { return text; };
     for (id, by_mime) in atts {
-        let Some((mime, data_v)) = by_mime.as_object().and_then(|m| m.iter().next()) else { continue; };
+        let Some((mime, data_v)) = cells::att_entry(by_mime) else { continue; };
         let b64: String = text_str(data_v).split_whitespace().collect();
         let uri = format!("data:{mime};base64,{b64}");
         let raw_ref = format!("attachment:{id}");
@@ -35,15 +34,15 @@ fn inline_atts(nb: Option<&Value>, cell: &Value, mut text: String) -> String {
 /// One cell as Markdown, resolving prompt/code attachments from `nb` when present; `None` for empty code
 pub fn msg2md_in(nb: Option<&Value>, cell: &Value, language: &str, weave: bool) -> Option<String> {
     match kind(cell) {
-        "note" => Some(inline_atts(nb, cell, cells::content(cell))),
-        "raw" => Some(fenced(&cells::content(cell), "", '`')),
-        "prompt" => {
+        CellKind::Note => Some(inline_atts(nb, cell, cells::content(cell))),
+        CellKind::Raw => Some(fenced(&cells::content(cell), "", '`')),
+        CellKind::Prompt => {
             let mut parts = vec![fenced(&inline_atts(nb, cell, cells::content(cell)), " prompt", ':')];
             let reply = saved_reply(cell);
             if !reply.trim().is_empty() { parts.push(fenced(&inline_atts(nb, cell, fmt_tools(&reply)), " reply", ':')); }
             Some(parts.join("\n\n"))
         }
-        _ => {
+        CellKind::Code => {
             let outs = outputs(cell);
             if weave { let text = render_text(outs, false, false); return (!text.is_empty()).then_some(text); }
             let mut parts = Vec::new();
@@ -80,8 +79,8 @@ pub fn dlg2md(cells: &[Value], language: &str) -> String {
 
 fn plain_output(cell: &Value) -> String {
     match kind(cell) {
-        "prompt" => strip_blocks(&saved_reply(cell), &[TOOL_INFO, USAGE_INFO]).trim().into(), "code" => render_text(outputs(cell), false, false),
-        _ => String::new()
+        CellKind::Prompt => strip_blocks(&saved_reply(cell), &[TOOL_INFO, USAGE_INFO]).trim().into(),
+        CellKind::Code => render_text(outputs(cell), false, false), _ => String::new()
     }
 }
 
@@ -99,7 +98,7 @@ fn comment_lines(text: &str, prefix: &str) -> String {
 /// Marked exported Python code, or when `full`, every cell with non-code and outputs commented
 pub fn msgs2py(cells: &[Value], full: bool) -> String {
     if !full {
-        return cells.iter().filter(|c| kind(c) == "code" && is_exported(c)).map(cells::content).collect::<Vec<_>>().join("\n\n");
+        return cells.iter().filter(|c| kind(c) == CellKind::Code && is_exported(c)).map(cells::content).collect::<Vec<_>>().join("\n\n");
     }
     let mut parts = Vec::new();
     for cell in cells {
@@ -107,10 +106,10 @@ pub fn msgs2py(cells: &[Value], full: bool) -> String {
         let source = cells::content(cell);
         let id = cell["id"].as_str().unwrap_or("");
         parts.push(format!("# --- Cell: {id} ({typ}) ---"));
-        parts.push(if typ == "code" { source } else { comment_lines(&source, "#") });
-        let out = comment_lines(&plain_output(cell), if typ == "code" { "#>" } else { "#" });
+        parts.push(if typ == CellKind::Code { source } else { comment_lines(&source, "#") });
+        let out = comment_lines(&plain_output(cell), if typ == CellKind::Code { "#>" } else { "#" });
         if !out.is_empty() {
-            if typ == "prompt" { parts.push("# --- Assistant Response ---".to_owned()); }
+            if typ == CellKind::Prompt { parts.push("# --- Assistant Response ---".to_owned()); }
             parts.push(out);
         }
     }
