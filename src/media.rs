@@ -44,9 +44,9 @@ fn realpath(root: &Path, rel: &str) -> Result<PathBuf, String> {
 
 /// Read a base64 data URL, prefetched HTTP(S) URL or notebook-relative file. A gateway root enables its `/static/` namespace and checked filesystem access; without one, ordinary absolute paths retain their meaning.
 pub fn load(reference: &str, ctx: &Context<'_>) -> Result<Vec<u8>, String> {
-    if reference.starts_with("data:") {
-        let (header, data) = reference.split_once(',').ok_or("invalid data URL")?;
-        if !header.split(';').any(|p| p == "base64") { return Err("media data URL must be base64".into()); }
+    if let Some(rest) = reference.strip_prefix("data:") {
+        let (header, data) = rest.split_once(',').ok_or("invalid data URL")?;
+        if !header.split(';').any(|p| p.trim().eq_ignore_ascii_case("base64")) { return Err("media data URL must be base64".into()); }
         return decode(data);
     }
     if is_remote(reference) { return ctx.fetched.get(reference).cloned().unwrap_or_else(|| Err(format!("remote media not fetched: {reference}"))); }
@@ -84,7 +84,7 @@ pub fn text_file(mime: &str) -> bool {
 }
 
 fn file_mime(reference: &str) -> Option<&str> {
-    if let Some(data) = reference.strip_prefix("data:") { return data.split_once(';').map(|(mime, _)| mime); }
+    if let Some(data) = reference.strip_prefix("data:") { return data.split_once(';').map(|(mime, _)| mime.trim()).filter(|m| !m.is_empty()); }
     let path = reference.split('?').next().unwrap_or(reference);
     if Path::new(path).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("qmd")) { Some("text/markdown") }
     else { mime_guess::from_path(path).first_raw() }
@@ -283,6 +283,14 @@ pub fn output_item(mime: &str, b64: &str, caps: &Caps) -> Vec<Value> {
 
 /// A Responses `input_text` part
 pub fn text(s: impl Into<String>) -> Value { json!({"type": "input_text", "text": s.into()}) }
+
+/// Parse a base64 `data:<mime>[;...];base64,<payload>` URL into `(mime, b64)`.
+pub fn parse_data_url(url: &str) -> Option<(&str, &str)> {
+    let (header, data) = url.strip_prefix("data:")?.split_once(',')?;
+    let mut params = header.split(';');
+    let mime = params.next()?.trim();
+    (!mime.is_empty() && params.any(|p| p.trim().eq_ignore_ascii_case("base64"))).then_some((mime, data))
+}
 
 /// The text that stands for Responses content part `p` in a stored tool result, as aidialog's `ctext` writes it:
 /// a text part's text, or a compact tag such as `<media input_image image/png>`

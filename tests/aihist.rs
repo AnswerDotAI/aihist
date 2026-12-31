@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::borrow::Cow;
 #[cfg(feature = "full")] use std::io::Write;
 
-use aihist::cells::{CellRefs, home_atts, refs, unhome_atts};
+use aihist::cells::{CellRefs, att_entry, home_atts, refs, stored_atts, unhome_atts};
 #[cfg(feature = "full")] use aihist::tokens::{IMG_TOKENS, PDF_PAGE_TOKENS, bundle, cell, count, pdf_pages};
 use aihist::{dlg2md_nb, msg2md_in, msg2text, msgs2py, tool_md};
 
@@ -67,6 +67,9 @@ fn cell_refs_and_attachment_homing() {
     let mut malformed = json!({"cells": null, "metadata": {"attachments": {"c1": {"p.png": {"image/png": "BB"}}}}});
     unhome_atts(&mut malformed);
     assert_eq!(malformed["metadata"]["attachments"]["c1"]["p.png"]["image/png"], "BB");
+
+    let nb = json!({"cells": [{"id": "c", "cell_type": "code", "attachments": {}}], "metadata": {"attachments": {"c": {"a": {"image/png": "BB"}}}}});
+    assert_eq!(att_entry(&stored_atts(Some(&nb), &nb["cells"][0]).unwrap()["a"]), Some(("image/png", &json!("BB"))));
 }
 
 #[test]
@@ -88,13 +91,14 @@ fn counts_by_character_class() {
 #[cfg(feature = "full")]
 #[test]
 fn pdf_pages_reads_clear_and_object_streams() {
+    let objstm = |id, body: &[u8]| {
+        let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::default());
+        z.write_all(body).unwrap();
+        [format!("{id} 0 obj << /Type /ObjStm /N 1 /First 4 >> stream\n").into_bytes(), z.finish().unwrap(), b"\nendstream endobj\n".to_vec()].concat()
+    };
     assert_eq!(pdf_pages(b"%PDF-1.4\n1 0 obj << /Type /Pages /Kids [] /Count 3 >> endobj"), 3);
-    let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::default());
-    z.write_all(b"1 0 << /Type /Pages /Count 7 >>").unwrap();
-    let mut pdf = b"%PDF-1.5\n2 0 obj << /Type /ObjStm /N 1 /First 4 >> stream\n".to_vec();
-    pdf.extend(z.finish().unwrap());
-    pdf.extend(b"\nendstream endobj");
-    assert_eq!(pdf_pages(&pdf), 7);
+    let pdf = [b"%PDF-1.5\n".as_slice(), &objstm(2, b"1 0 << /Type /Pages /Count 7 >>"), &objstm(3, b"2 0 << /Type /Pages /Count 12 >>")].concat();
+    assert_eq!(pdf_pages(&pdf), 12);
     assert_eq!(pdf_pages(b"not a pdf"), 0);
 }
 
@@ -111,6 +115,11 @@ fn media_charge_by_constant() {
     assert_eq!(bundle(&data), 2 * PDF_PAGE_TOKENS);
     let cell_v = json!({"id": "c", "cell_type": "markdown", "source": "# hi"});
     assert_eq!(cell(&cell_v, None), json!({"source": 2}));
+    let vars = Map::from_iter([("clip".into(), json!({"status": "ok", "data": {"audio/flac": STANDARD.encode(vec![b'a'; 8000])}}))]);
+    let prompt = aihist::input::Prompt { nb: json!({"cells": [{"id": "n1", "cell_type": "markdown", "source": "keep me"}, aihist::cells::prompt("p1", "hi")]}),
+        prompt: "p1".into(), vars, caps: aihist::Caps { input_modalities: vec!["audio".into()], max_input_tokens: Some(3000) }, ..Default::default() };
+    let ctx = aihist::media::Context { root: None, path: std::path::Path::new(""), fetched: &Default::default() };
+    assert!(serde_json::to_string(&aihist::input::plan(&prompt).unwrap().finish(&ctx)).unwrap().contains("keep me"));
 }
 
 #[test]
@@ -210,8 +219,17 @@ fn resize_scales_png_jpeg_and_webp_and_keeps_small_images() {
     assert!(aihist::media::resize(png_bytes.clone(), "image/png", 0).is_err());
     let wide = mk_png(160, 1, png::ColorType::Grayscale, &[0u8; 160]);
     assert_eq!(dims("image/png", &aihist::media::resize(wide, "image/png", 48).unwrap()), (48, 1));
-    assert_eq!(aihist::media::ctext(&json!({"type": "output_text", "text": "ok"})), "ok");
-    assert_eq!(aihist::media::ctext(&aihist::media::part("audio/flac", b"fLaC")), "<media input_audio audio/flac>");
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn media_data_urls_and_ctext() {
+    use aihist::media::{Context, ctext, load, parse_data_url, part};
+    assert_eq!(ctext(&json!({"type": "output_text", "text": "ok"})), "ok");
+    assert_eq!(ctext(&part("audio/flac", b"fLaC")), "<media input_audio audio/flac>");
+    assert_eq!(parse_data_url("data:image/png;charset=utf-8;base64,AA"), Some(("image/png", "AA")));
+    assert_eq!((parse_data_url("data:text/plain,hi"), parse_data_url("data:;base64,AA")), (None, None));
+    assert_eq!(load("data:;base64,aGk=", &Context { root: None, path: std::path::Path::new(""), fetched: &Default::default() }).unwrap(), b"hi");
 }
 
 #[test]
@@ -252,6 +270,23 @@ fn apply_event_updates_reply_and_usage() {
     assert!(inc.response.is_some() && inc.shown.contains("content filter"));
     assert!(r.apply_event(&json!({"type": "response.incomplete", "response": {}})).unwrap().shown.contains("token limit"));
     assert_eq!(r.apply_event(&json!({"type": "error", "code": "rate_limit", "message": "slow"})).unwrap_err(), "rate_limit: slow");
+}
+
+#[test]
+fn reply_stream_spacing() {
+    use aihist::{output::ToolResult, reply::{Call, Reply}};
+    let call = |id: &str, server| Call { id: Some(id.into()), name: "py".into(), server, ..Default::default() };
+    let res = |s: &str| ToolResult::from(s.to_owned());
+    let mut r = Reply::default();
+    let p = r.begin(call("c1", false));
+    assert!(!p.starts_with('\n') && !p.ends_with('\n'));
+    assert_eq!((r.thinking(), r.text(""), r.thinking()), ("\n\n🧠".into(), String::new(), "🧠".into()));
+    let d = r.complete(Some("c1"), res("2"));
+    assert!(d.starts_with("\n\n```json {.tool}\n") && d.ends_with("```") && r.thinking() == "\n\n🧠");
+    assert!(r.begin(call("c2", false)).starts_with("\n\n- ⏳") && r.complete(Some("c2"), res("3")).starts_with("\n\n```json {.tool}\n"));
+    assert_eq!(r.text("ok"), "\n\nok");
+    assert!(r.begin(call("s1", true)).starts_with("\n\n- ⏳") && r.text("hi") == "\n\nhi");
+    assert_eq!((r.complete(Some("s1"), res("x")), r.text("!")), (String::new(), "!".into()));
 }
 
 #[test]

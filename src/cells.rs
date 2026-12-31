@@ -1,6 +1,6 @@
 //! One notebook cell as a dialog message, and as a model reads it. A cell is a note, code, a raw cell or a prompt, as aidialog's notebook format defines them.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 #[cfg(feature = "full")] use {crate::{Caps, media::{self, text, xml_attr}}, regex::Regex, std::{collections::HashSet, sync::LazyLock}};
@@ -72,7 +72,7 @@ impl<'a> CellInput<'a> {
         static LAST_OUTPUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<!-- last_output:([0-9a-f-]{36}) -->").unwrap());
         let mut attachments: HashSet<_> = LAST_OUTPUT.captures_iter(&msg.content).map(|c| c[1].to_string()).collect();
         let mut links = Vec::new();
-        if matches!(msg.typ, "note" | "prompt") {
+        if matches!(msg.typ, CellKind::Note | CellKind::Prompt) {
             for node in mdhtml::inlines(&msg.content, &Default::default()) {
                 let mdhtml::InlineData::Image { url, .. } = node.data else { continue };
                 let marked = url.strip_suffix("#ai");
@@ -89,11 +89,14 @@ impl<'a> CellInput<'a> {
 #[cfg(feature = "full")]
 pub fn media_refs(cell: &Value) -> Vec<String> { CellInput::new(cell).links }
 
-/// A cell's attachments: its own, or for a code cell, the notebook's `metadata.attachments` entry for its id. nbformat allows attachments only on markdown and raw cells, so aidialog's notebook format keeps a code cell's there.
-pub fn stored_atts<'a>(nb: &'a Value, cell: &'a Value) -> Option<&'a Map<String, Value>> {
-    if let Some(m) = cell["attachments"].as_object() { return Some(m); }
-    nb["metadata"]["attachments"][cell["id"].as_str()?].as_object()
+/// A cell's non-empty attachments: its own, or for a code cell, the notebook's `metadata.attachments` entry for its id. nbformat allows attachments only on markdown and raw cells, so aidialog's notebook format keeps a code cell's there.
+pub fn stored_atts<'a>(nb: Option<&'a Value>, cell: &'a Value) -> Option<&'a Map<String, Value>> {
+    if let Some(m) = cell["attachments"].as_object().filter(|m| !m.is_empty()) { return Some(m); }
+    nb?["metadata"]["attachments"][cell["id"].as_str()?].as_object().filter(|m| !m.is_empty())
 }
+
+/// The `(mime, data)` pair inside one attachment entry `{mime: base64}`.
+pub fn att_entry(att: &Value) -> Option<(&str, &Value)> { att.as_object()?.iter().next().map(|(m, v)| (m.as_str(), v)) }
 
 fn cell_id(cell: &Map<String, Value>) -> Option<&str> { cell.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) }
 fn has_nonempty_atts(v: &Value) -> bool { v.as_object().is_some_and(|o| !o.is_empty()) }
@@ -138,23 +141,40 @@ pub use nbmini::is_truthy as truthy;
 /// Whether `cell` is a prompt: its metadata has a truthy `solveit_ai`
 pub fn is_prompt(cell: &Value) -> bool { truthy(&cell["metadata"]["solveit_ai"]) }
 
+/// A dialog cell's role: code, note, prompt, or raw.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CellKind { Code, Note, Prompt, Raw }
+
+impl CellKind {
+    pub const fn as_str(self) -> &'static str { match self { Self::Code => "code", Self::Note => "note", Self::Prompt => "prompt", Self::Raw => "raw" } }
+    /// Format `text` as cell source (adding the `%%prompt` magic line for prompts).
+    pub fn format_source(self, text: &str) -> String { if self == Self::Prompt { prompt_source(text) } else { text.into() } }
+    /// Set or clear the `solveit_ai` metadata marker to match this kind.
+    pub fn mark_meta(self, meta: &mut Map<String, Value>) {
+        if self == Self::Prompt { meta.insert("solveit_ai".into(), true.into()); } else { meta.remove("solveit_ai"); }
+    }
+}
+
+impl std::fmt::Display for CellKind { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.as_str()) } }
+
 /// The dialog message type, without rendering its content or output.
-pub fn kind(cell: &Value) -> &'static str {
-    if is_prompt(cell) { "prompt" } else { match cell["cell_type"].as_str() { Some("markdown") => "note", Some("raw") => "raw", _ => "code" } }
+pub fn kind(cell: &Value) -> CellKind {
+    if is_prompt(cell) { CellKind::Prompt } else {
+        match cell["cell_type"].as_str() { Some("markdown") => CellKind::Note, Some("raw") => CellKind::Raw, _ => CellKind::Code }
+    }
 }
 
 /// Source of a prompt cell, including the magic line.
 pub fn prompt_source(task: &str) -> String { format!("%%prompt\n{task}") }
 
-/// Set the notebook flag for a prompt, or clear it for other cell types.
-pub fn mark_prompt(meta: &mut Map<String, Value>, prompt: bool) {
-    if prompt { meta.insert("solveit_ai".into(), true.into()); } else { meta.remove("solveit_ai"); }
-}
+/// Replace `cell`'s source with `text`, adding a prompt's `%%prompt` magic line and preserving string/array storage.
+pub fn set_content(cell: &mut Value, text: &str) { nbmini::set_source(cell, kind(cell).format_source(text)); }
 
 /// An unanswered prompt cell for a new task.
 pub fn prompt(id: &str, task: &str) -> Value {
     let mut meta = Map::new();
-    mark_prompt(&mut meta, true);
+    CellKind::Prompt.mark_meta(&mut meta);
     serde_json::json!({"id": id, "cell_type": "code", "source": prompt_source(task), "metadata": meta, "execution_count": null, "outputs": []})
 }
 
@@ -167,8 +187,8 @@ pub fn content(cell: &Value) -> String {
 
 /// A cell as a dialog message
 pub struct Msg {
-    /// "prompt", "note", "code" or "raw"
-    pub typ: &'static str,
+    /// Dialog cell kind: prompt, note, code, or raw
+    pub typ: CellKind,
     /// The cell's text, without a prompt's `%%prompt` line or reply
     pub content: String,
     /// A prompt's reply, or the text a model sees for code outputs; empty for notes and raw cells
@@ -178,7 +198,7 @@ pub struct Msg {
 /// `cell` as a dialog message. A prompt is a code cell with `solveit_ai` metadata, a `%%prompt` first line and its reply in a Markdown output.
 pub fn msg(cell: &Value) -> Msg {
     let typ = kind(cell);
-    let out = match typ { "code" => output::render_code_text(outputs(cell)), "prompt" => saved_reply(cell), _ => String::new() };
+    let out = match typ { CellKind::Code => output::render_code_text(outputs(cell)), CellKind::Prompt => saved_reply(cell), _ => String::new() };
     Msg { typ, content: content(cell), out }
 }
 
@@ -211,8 +231,8 @@ pub fn envelope(task: &str, sid: &str) -> String {
 #[cfg(feature = "full")]
 pub fn xml(cell: &Value, m: &Msg) -> String {
     let id = cell["id"].as_str().unwrap_or_default();
-    if m.typ == "prompt" { return envelope(&m.content, id); }
-    let tag = if m.typ == "note" { "markdown" } else { m.typ };
+    if m.typ == CellKind::Prompt { return envelope(&m.content, id); }
+    let tag = if m.typ == CellKind::Note { "markdown" } else { m.typ.as_str() };
     let mut attrs = if id.is_empty() { String::new() } else { xml_attr("id", id) };
     for (k, v) in cell["metadata"]["nbdev"].as_object().into_iter().flatten() {
         match v.as_str() { Some("true" | "") => attrs += &format!(" {k}"), Some(v) => attrs += &xml_attr(k, v), None => {} }
@@ -223,29 +243,29 @@ pub fn xml(cell: &Value, m: &Msg) -> String {
 
 #[cfg(feature = "full")]
 impl CellInput<'_> {
-    fn media(&self, nb: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
+    fn media(&self, nb: Option<&Value>, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
         let mut res = vec![];
         for (id, a) in stored_atts(nb, self.cell).into_iter().flatten().filter(|(id, _)| self.attachments.contains(id.as_str())) {
-            let entry = a.as_object().and_then(|o| o.iter().next());
+            let entry = att_entry(a);
             let data = entry.map(|(_, v)| text_str(v)).ok_or_else(|| "media data unavailable".to_string()).and_then(|s| media::decode(&s));
-            res.extend(media::item("content", id, data, entry.map(|(mime, _)| mime.as_str()), caps));
+            res.extend(media::item("content", id, data, entry.map(|(mime, _)| mime), caps));
         }
         for reference in &self.links { res.extend(media::item("content", reference, media::load(reference, ctx), None, caps)); }
-        if self.msg.typ == "code" { res.extend(output::stored_image_parts(outputs(self.cell), caps)); }
+        if self.msg.typ == CellKind::Code { res.extend(output::stored_image_parts(outputs(self.cell), caps)); }
         res
     }
 
-    pub fn parts(&self, nb: &Value, caps: &Caps, ctx: &media::Context<'_>, plain: bool) -> Vec<Value> {
+    pub fn parts(&self, nb: Option<&Value>, caps: &Caps, ctx: &media::Context<'_>, plain: bool) -> Vec<Value> {
         let mut res = self.media(nb, caps, ctx);
-        res.push(text(if plain && self.msg.typ == "prompt" { self.msg.content.clone() } else { xml(self.cell, &self.msg) }));
+        res.push(text(if plain && self.msg.typ == CellKind::Prompt { self.msg.content.clone() } else { xml(self.cell, &self.msg) }));
         res
     }
 }
 
 /// Referenced attachments, marked links, then code output images.
 #[cfg(feature = "full")]
-pub fn media(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { CellInput::new(cell).media(nb, caps, ctx) }
+pub fn media(nb: Option<&Value>, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { CellInput::new(cell).media(nb, caps, ctx) }
 
-/// Cell `cell` of notebook `nb` as a model reads it: its media, then its XML.
+/// Cell `cell` of optional notebook `nb` as a model reads it: its media, then its XML.
 #[cfg(feature = "full")]
-pub fn parts(nb: &Value, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { CellInput::new(cell).parts(nb, caps, ctx, false) }
+pub fn parts(nb: Option<&Value>, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { CellInput::new(cell).parts(nb, caps, ctx, false) }

@@ -38,7 +38,7 @@ fn cell_parts(py: Python<'_>, cell: &str, caps: &str, media_path: Option<PathBuf
     let input = cells::CellInput::new(&cell);
     let fetched = fetch_urls(&media::remote_urls(input.links.iter().cloned()), fetch)?;
     let path = media_path.as_deref().unwrap_or(Path::new(""));
-    Ok(py.detach(|| ser(input.parts(&Value::Null, &caps, &media::Context { root: None, path, fetched: &fetched }, false))))
+    Ok(py.detach(|| ser(input.parts(None, &caps, &media::Context { root: None, path, fetched: &fetched }, false))))
 }
 
 /// Full transcript with prompt envelopes or bare prompts and a path per source cell.
