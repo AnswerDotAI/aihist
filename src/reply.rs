@@ -300,9 +300,13 @@ impl Reply {
     }
 
     /// Fill the first unfinished call with this ID. Server results appear on the final redraw.
-    pub fn complete(&mut self, id: Option<&str>, result: ToolResult) -> String {
+    pub fn complete(&mut self, id: Option<&str>, result: ToolResult) -> String { self.complete_with_args(id, result, None) }
+
+    /// Complete a pending call with the arguments used at execution, or keep the original arguments when omitted.
+    pub fn complete_with_args(&mut self, id: Option<&str>, result: ToolResult, args: Option<Map<String, Value>>) -> String {
         for row in &mut self.rows {
             if let Row::Pending(c) = row && c.id.as_deref() == id {
+                if let Some(args) = args { c.arguments = args; }
                 c.md = result.md;
                 c.full = result.full;
                 let block = tool_block(c, &result.text);
