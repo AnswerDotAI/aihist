@@ -31,7 +31,7 @@ __all__ = [
     'UNSUPPORTED_MSG', 'im_max', 'IMG_TOKS',
     'build', 'references', 'count_tokens', 'dlg2hist',
     'dlg2chat', 'chat2dlg', 'reply2chat', 'reply2dlg', 'dlg2reply', 'dlg2md', 'msg2md', 'msg2text', 'msgs2py',
-    'hist_xml', 'to_parts', 'tool_result', 'resize_img', 'prep_img', 'pdf_pages',
+    'hist_xml', 'to_parts', 'tool_result', 'resize_img', 'pdf_pages',
     'tool_call', 'jwrap',
 ]
 
@@ -298,18 +298,8 @@ def resize_img(
     data: bytes,             # Raw bytes (raster image or arbitrary data)
     max_im_sz: int = im_max, # Maximum pixel area (`width * height`)
 ) -> bytes:
-    "Limit raster image area in `data` to `max_im_sz` pixels in the same format; non-image bytes are unchanged."
-    mime = _core.detect_mime(data)
-    return _core.resize(data, mime, max_im_sz) if mime else data
-
-
-def prep_img(
-    data: bytes,           # Raw raster image bytes
-    mime: str,             # Image MIME type
-    max_im_sz: int = None, # Maximum pixel area (defaults to `im_max`)
-) -> bytes:
-    "Limit raster image area before adding it to LLM context."
-    return _core.resize(data, mime, max_im_sz or im_max)
+    "Limit raster image area in `data` to `max_im_sz` pixels (opaque lossy WebPs re-encode as JPEG); non-image bytes are unchanged."
+    return _core.resize(data, max_im_sz)
 
 
 def pdf_pages(b: bytes) -> int:

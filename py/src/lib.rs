@@ -62,9 +62,13 @@ fn references(nb: &str, prompt: &str, crafts: &str) -> PyResult<String> {
 #[pyfunction]
 fn cell_xml(cell: &str) -> PyResult<String> { let cell = de(cell)?; Ok(cells::xml(&cell, &cells::msg(&cell))) }
 
-/// `data` of type `mime` with its area limited to `max` pixels
+/// `data` with its area limited to `max` pixels; non-image bytes are unchanged
 #[pyfunction]
-fn resize(data: Vec<u8>, mime: &str, max: u32) -> PyResult<Vec<u8>> { media::resize(data, mime, max).map_err(PyValueError::new_err) }
+fn resize(data: Vec<u8>, max: u32) -> PyResult<Vec<u8>> {
+    if max == 0 { return Err(PyValueError::new_err("max pixels must be > 0")); }
+    if media::detect_mime(&data).is_none_or(|m| !media::IMG_MIMES.contains(&m)) { return Ok(data); }
+    media::resize(data, max).map(|(b, _)| b).map_err(PyValueError::new_err)
+}
 
 /// The MIME type of `data` from its leading bytes
 #[pyfunction]

@@ -1,5 +1,5 @@
 "aihist turns dialogs into model history, chat messages and Markdown documents, chat messages back into dialogs, and one message into its XML and media"
-import base64, json
+import base64, json, pytest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from aidialog.dialog import Dialog, Message, Attachment, prompt_output, code_output, displayobj
@@ -84,7 +84,8 @@ def test_messages_and_media(tmp_path):
     assert hist_xml(m).endswith('<prompt sid="_t1">What is in ![](attachment:' + att.id + ')?</prompt>')
     assert '<media-unavailable' in to_parts(m, {})[0]
     m.content = m.content.replace(att.id, att.id+'#ai')
-    assert to_parts(m, images)[1] == png and resize_img(png) == png
+    assert to_parts(m, images)[1] == png and resize_img(png) == png and resize_img(b'plain') == b'plain'
+    with pytest.raises(ValueError): resize_img(png, 0)
     assert pdf_pages(b'%PDF-1.4\n1 0 obj << /Type /Pages /Kids [] /Count 3 >> endobj') == 3
 
     # Marked embeds load relative to their dialog (including audio), while normal links and saved replies remain text.
@@ -97,7 +98,8 @@ def test_messages_and_media(tmp_path):
     assert len(parts)==4 and parts[1]==png and '<media-unavailable' in parts[2] and parts[3]==hist_xml(note)
     source = f'![](data:image/png;base64,{base64.b64encode(png).decode()}#ai)'
     p = d.mk_message(source, msg_type='prompt', output=prompt_output(r'![](missing-reply.png#ai)'))
-    assert to_parts(p, images)[1:]==[png, hist_xml(p)]
+    p_parts = to_parts(p, images)
+    assert 'data:image/png' not in p_parts[0] and p_parts[0].startswith('<media id="') and p_parts[1:]==[png, hist_xml(p)]
     code = d.mk_message(source, msg_type='code')
     assert to_parts(code, images)==[hist_xml(code)]
     clip = d.mk_message('![](clip.flac#ai)', msg_type='note')

@@ -32,12 +32,15 @@ impl From<String> for ToolResult { fn from(text: String) -> Self { Self { output
 #[cfg(feature = "full")]
 pub fn image_parts(images: &[(&str, String)], caps: &Caps) -> Vec<Value> { images.iter().flat_map(|(mime, b64)| media::output_item(mime, b64, caps)).collect() }
 
+#[cfg(feature = "full")]
+pub(crate) fn stored_image_raw(outs: &[Value], caps: &Caps) -> Vec<media::Part> {
+    stored(outs).filter(|(t, _)| matches!(*t, "display_data" | "execute_result")).filter_map(|(_, o)| image_payload(o))
+        .flat_map(|(mime, b64)| media::output_item_parts(mime, &b64, caps)).collect()
+}
+
 /// Model-input parts for the images in stored notebook `outs`.
 #[cfg(feature = "full")]
-pub fn stored_image_parts(outs: &[Value], caps: &Caps) -> Vec<Value> {
-    stored(outs).filter(|(t, _)| matches!(*t, "display_data" | "execute_result")).filter_map(|(_, o)| image_payload(o))
-        .flat_map(|(mime, b64)| media::output_item(mime, &b64, caps)).collect()
-}
+pub fn stored_image_parts(outs: &[Value], caps: &Caps) -> Vec<Value> { media::Part::into_responses(stored_image_raw(outs, caps)) }
 
 /// A tool result from rendered output `text` and its `image_parts`. When `parts` holds no media, the result is the text, then each note. Otherwise it's the parts, then the text. `full` and `md` are `nbmini::output::Rendered`'s flags.
 #[cfg(feature = "full")]
