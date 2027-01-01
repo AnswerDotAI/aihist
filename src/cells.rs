@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
-#[cfg(feature = "full")] use {crate::{Caps, media::{self, text, xml_attr}}, regex::Regex, std::{collections::HashSet, sync::LazyLock}};
+#[cfg(feature = "full")] use {crate::{Caps, media::{self, xml_attr}}, regex::Regex, std::{collections::HashSet, sync::LazyLock}};
 
 use crate::{output, reply};
 use nbmini::text_str;
@@ -243,28 +243,40 @@ pub fn xml(cell: &Value, m: &Msg) -> String {
 
 #[cfg(feature = "full")]
 impl CellInput<'_> {
-    fn media(&self, nb: Option<&Value>, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
+    fn media_parts(&self, nb: Option<&Value>, caps: &Caps, ctx: &media::Context<'_>) -> Vec<media::Part> {
         let mut res = vec![];
         for (id, a) in stored_atts(nb, self.cell).into_iter().flatten().filter(|(id, _)| self.attachments.contains(id.as_str())) {
             let entry = att_entry(a);
             let data = entry.map(|(_, v)| text_str(v)).ok_or_else(|| "media data unavailable".to_string()).and_then(|s| media::decode(&s));
-            res.extend(media::item("content", id, data, entry.map(|(mime, _)| mime), caps));
+            res.extend(media::item_parts("content", id, data, entry.map(|(mime, _)| mime), caps));
         }
-        for reference in &self.links { res.extend(media::item("content", reference, media::load(reference, ctx), None, caps)); }
-        if self.msg.typ == CellKind::Code { res.extend(output::stored_image_parts(outputs(self.cell), caps)); }
+        for reference in &self.links {
+            let data = media::load(reference, ctx);
+            let (id, mime) = if reference.starts_with("data:") {
+                (Cow::Owned(data.as_deref().map_or_else(|_| "unknown".into(), media::img_id)), media::parse_data_url(reference).map(|(m, _)| m))
+            } else { (Cow::Borrowed(reference.as_str()), None) };
+            res.extend(media::item_parts("content", &id, data, mime, caps));
+        }
+        if self.msg.typ == CellKind::Code { res.extend(output::stored_image_raw(outputs(self.cell), caps)); }
+        res
+    }
+
+    pub(crate) fn raw_parts(&self, nb: Option<&Value>, caps: &Caps, ctx: &media::Context<'_>, plain: bool) -> Vec<media::Part> {
+        let mut res = self.media_parts(nb, caps, ctx);
+        res.push(media::Part::Text(if plain && self.msg.typ == CellKind::Prompt { self.msg.content.clone() } else { xml(self.cell, &self.msg) }));
         res
     }
 
     pub fn parts(&self, nb: Option<&Value>, caps: &Caps, ctx: &media::Context<'_>, plain: bool) -> Vec<Value> {
-        let mut res = self.media(nb, caps, ctx);
-        res.push(text(if plain && self.msg.typ == CellKind::Prompt { self.msg.content.clone() } else { xml(self.cell, &self.msg) }));
-        res
+        media::Part::into_responses(self.raw_parts(nb, caps, ctx, plain))
     }
 }
 
 /// Referenced attachments, marked links, then code output images.
 #[cfg(feature = "full")]
-pub fn media(nb: Option<&Value>, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> { CellInput::new(cell).media(nb, caps, ctx) }
+pub fn media(nb: Option<&Value>, cell: &Value, caps: &Caps, ctx: &media::Context<'_>) -> Vec<Value> {
+    media::Part::into_responses(CellInput::new(cell).media_parts(nb, caps, ctx))
+}
 
 /// Cell `cell` of optional notebook `nb` as a model reads it: its media, then its XML.
 #[cfg(feature = "full")]

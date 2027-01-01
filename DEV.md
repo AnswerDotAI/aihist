@@ -17,7 +17,7 @@ The root package is a pure Rust crate, published to crates.io. Rust users who de
 - `export`: Markdown documents (`msg2md`, `dlg2md`), plain-text message parts (`msg2text`), and Python scripts (`msgs2py`)
 - `input` (`full`): a prompt's model input, with the examples, CRAFTs, `$` values and warnings that a host supplies
 - `output`: `ToolResult`, `normalize_text_latex`/`stored` re-exports, and (with `full`) tool-response media merging
-- `media` (`full`): linked-media loading (with checked root path resolution), MIME detection, resizing images, and media tags
+- `media` (`full`): linked-media loading (with checked root path resolution), MIME detection, resizing images (backed by crate-private `img`), and media tags. `img` deliberately uses direct codecs plus a ~65-line vertical-first streaming premultiplied Lanczos-3 resampler (+17 KB, 48 KB scratch, 0 extra deps, 0 `unsafe`): measured on 12 MP (`4000×3000 → 887×665`, `dist` arm64), `image` 0.25 adds +185k LoC of unconditional `moxcms`/`pxfm` and widens 1–3ch images to `Rgba32F`, `fast_image_resize` 6.2 adds +7 crates / 26k LoC / 726 `unsafe` and +513 KB arm64 (~750–900 KB x86_64) via `resize_typed` (+2.10 MB dynamic via `RECIP_ALPHA16`) for 14/17 ms vs 21/49 ms here, and `resize` lacks native 2-channel `LA8`.
 - `tokens` (`full`): approximate token counts
 - `reply`: reading, writing and formatting saved replies (`fmt_tools`, `tool_md`, `usage_md`)
 
@@ -27,7 +27,7 @@ The Python extension is the `py` package. It depends on the root crate, is never
 
 The core crate is synchronous with no async runtime or HTTP client. `input::plan` fits a prompt to its context window. `input::transcript` keeps all visible turns. Both return a `Plan` listing the remote `#ai` URLs to fetch. Hosts fetch them (`fastcore.net` in Python, the caller's HTTP client in Rust) and pass them in `media::Context`. Python releases the GIL via `py.detach` during Rust work.
 
-`Exchange.reply` holds ordered text and completed tool blocks. `None` means an unanswered prompt. `Plan::prepare` assigns each tool one unique ID of at most 64 characters for model input. `Plan::finish` renders that input as Responses items. Transcripts keep the full IDs. Only `reply::Layout::Model` adds a final period for an empty reply or a reply ending in a tool result.
+`Exchange.parts` holds typed `media::Part` values (`Text` or raw `Media { mime, data }`), formatting Responses JSON/base64 only in `Prepared::into_responses()`. `Exchange.reply` holds ordered text and completed tool blocks. `None` means an unanswered prompt. `Plan::prepare` assigns each tool one unique ID of at most 64 characters for model input. `Plan::finish` renders that input as Responses items. Transcripts keep the full IDs. Only `reply::Layout::Model` adds a final period for an empty reply or a reply ending in a tool result.
 
 aihist keeps aidialog's notebook and saved-reply formats. aidialog writes saved replies for fastllm, so a saved reply has two writers, aidialog's `hist2fmt` and this crate's `reply::Reply::finish`. `tests/test_basic.py` checks that they write the same blocks.
 

@@ -46,16 +46,21 @@ pub fn fenced_blocks(s: &str) -> Vec<(&str, &str, usize, usize)> {
     res
 }
 
-/// `s` without its fenced blocks whose info string is in `infos`
-pub fn strip_blocks(s: &str, infos: &[&str]) -> String {
-    let (mut out, mut pos) = (String::new(), 0);
-    for (i, _, start, end) in fenced_blocks(s) {
-        if !infos.contains(&i) { continue; }
+fn rewrite_blocks(s: &str, mut f: impl FnMut(&str, &str) -> Option<String>) -> String {
+    let (mut out, mut pos) = (String::with_capacity(s.len()), 0);
+    for (info, body, start, end) in fenced_blocks(s) {
+        let Some(repl) = f(info, body) else { continue };
         out.push_str(&s[pos..start]);
+        out.push_str(&repl);
+        if !repl.is_empty() && s[..end].ends_with('\n') { out.push('\n'); }
         pos = end;
     }
-    out + &s[pos..]
+    out.push_str(&s[pos..]);
+    out
 }
+
+/// `s` without its fenced blocks whose info string is in `infos`
+pub fn strip_blocks(s: &str, infos: &[&str]) -> String { rewrite_blocks(s, |info, _| infos.contains(&info).then(String::new)) }
 
 /// `s` without thinking between `THINK` markers, or the newline after it
 fn strip_think(mut s: String) -> String {
@@ -81,15 +86,14 @@ pub fn segments(s: &str) -> Vec<(&str, Option<Value>)> {
 
 /// `reply` with call `id`'s stored result replaced, subject to the tool-text ceiling. Every other byte stays as it was.
 pub fn set_result(reply: &str, id: &str, result: &str) -> String {
-    for (info, body, start, end) in fenced_blocks(reply) {
-        if info != TOOL_INFO { continue; }
-        let Ok(mut d) = serde_json::from_str::<Value>(body) else { continue; };
-        if d["id"] != id { continue; }
+    let mut done = false;
+    rewrite_blocks(reply, |info, body| {
+        if done || info != TOOL_INFO { return None; }
+        let mut d = serde_json::from_str::<Value>(body).ok().filter(|d| d["id"] == id)?;
+        done = true;
         d["result"] = limit_text(result.into()).into();
-        let nl = if reply[..end].ends_with('\n') { "\n" } else { "" };
-        return format!("{}{}{nl}{}", &reply[..start], fenced(&serde_json::to_string_pretty(&d).expect("JSON serializes"), TOOL_INFO), &reply[end..]);
-    }
-    reply.into()
+        Some(fenced(&serde_json::to_string_pretty(&d).expect("JSON serializes"), TOOL_INFO))
+    })
 }
 
 /// The tool call in a tool block's JSON. A block without a string `id` holds none.
@@ -99,15 +103,13 @@ fn tool(d: &Value) -> Option<Tool> {
         args: if d["args"].is_object() { d["args"].clone() } else { json!({}) }, result: d["result"].clone(), server: flag("server"), md: flag("md") })
 }
 
-/// `t` as a `Text` block, unless it's only whitespace
-fn push_text(res: &mut Vec<Block>, t: &str) { if !t.trim().is_empty() { res.push(Block::Text(t.trim().into())) } }
-
 /// The prose and tool calls of stored reply `reply`. Usage and thinking are dropped, and so are tool blocks without an `id`. A tool block that isn't valid JSON stays in the prose.
 pub fn parse(reply: &str) -> Vec<Block> {
-    let s = strip_think(strip_blocks(reply, &[USAGE_INFO]));
+    let s = strip_blocks(reply, &[USAGE_INFO]);
     let mut res = vec![];
     for (text, d) in segments(s.trim()) {
-        push_text(&mut res, text);
+        let text = strip_think(text.into());
+        if !text.trim().is_empty() { res.push(Block::Text(text.trim().into())); }
         res.extend(d.as_ref().and_then(tool).map(Block::Tool));
     }
     res
@@ -494,15 +496,9 @@ pub fn usage_md(d: &Value) -> String {
 
 /// Rewrite fenced JSON tool and usage blocks in `s` into folded `::: details` display Markdown
 pub fn fmt_tools(s: &str) -> String {
-    let (mut out, mut pos) = (String::with_capacity(s.len()), 0);
-    for (info, body, start, end) in fenced_blocks(s) {
-        if info != TOOL_INFO && info != USAGE_INFO { continue; }
-        let Ok(d) = serde_json::from_str::<Value>(body) else { continue; };
-        out.push_str(&s[pos..start]);
-        out.push_str(&if info == TOOL_INFO { tool_md(&d) } else { usage_md(&d) });
-        out.push('\n');
-        pos = end;
-    }
-    out.push_str(&s[pos..]);
-    out
+    rewrite_blocks(s, |info, body| {
+        if info != TOOL_INFO && info != USAGE_INFO { return None; }
+        let d = serde_json::from_str::<Value>(body).ok()?;
+        Some(if info == TOOL_INFO { tool_md(&d) } else { usage_md(&d) })
+    })
 }

@@ -7,6 +7,7 @@
 
 pub mod cells;
 pub mod export;
+#[cfg(feature = "full")] mod img;
 #[cfg(feature = "full")] pub mod input;
 #[cfg(feature = "full")] pub mod media;
 pub mod output;

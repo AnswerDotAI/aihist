@@ -199,6 +199,13 @@ fn resize_scales_png_jpeg_and_webp_and_keeps_small_images() {
         }
         _ => image_webp::WebPDecoder::new(std::io::Cursor::new(out)).unwrap().dimensions(),
     };
+    let decode_png = |b: &[u8]| {
+        let mut r = png::Decoder::new(std::io::Cursor::new(b)).read_info().unwrap();
+        let mut out = vec![0u8; r.output_buffer_size().unwrap()];
+        let n = r.next_frame(&mut out).unwrap().buffer_size();
+        out.truncate(n);
+        out
+    };
     let (png_bytes, png_gray, png_ga) = (mk_png(16, 12, png::ColorType::Rgba, &px_rgba), mk_png(16, 12, png::ColorType::Grayscale, &px_luma),
         mk_png(16, 12, png::ColorType::GrayscaleAlpha, &px_ga));
     let mut jpg_bytes = Vec::new();
@@ -206,30 +213,42 @@ fn resize_scales_png_jpeg_and_webp_and_keeps_small_images() {
     let mut webp_bytes = Vec::new();
     image_webp::WebPEncoder::new(&mut webp_bytes).encode(&px_rgba, 16, 12, image_webp::ColorType::Rgba8).unwrap();
 
-    for (raw, mime) in [(&png_bytes, "image/png"), (&png_gray, "image/png"), (&jpg_bytes, "image/jpeg"), (&webp_bytes, "image/webp")] {
-        assert_eq!(aihist::media::resize(raw.clone(), mime, 16 * 12).unwrap(), *raw);
-        let out = aihist::media::resize(raw.clone(), mime, 48).unwrap();
-        assert_eq!((aihist::media::detect_mime(&out), dims(mime, &out)), (Some(mime), (8, 6)));
+    for (raw, mime) in [(&png_bytes, "image/png"), (&png_gray, "image/png"), (&png_ga, "image/png"), (&jpg_bytes, "image/jpeg"), (&webp_bytes, "image/webp")] {
+        assert_eq!(aihist::media::resize(raw.clone(), 16 * 12).unwrap(), (raw.clone(), mime));
+        let (out, out_mime) = aihist::media::resize(raw.clone(), 48).unwrap();
+        assert_eq!((out_mime, aihist::media::detect_mime(&out), dims(out_mime, &out)), (mime, Some(mime), (8, 6)));
     }
-    for (raw, mime, max, want) in [(&png_gray, "image/webp", 48, (8, 6)), (&png_ga, "image/webp", 48, (8, 6)), (&png_gray, "image/jpeg", 16 * 12, (16, 12))] {
-        let out = aihist::media::resize(raw.clone(), mime, max).unwrap();
-        assert_eq!((aihist::media::detect_mime(&out), dims(mime, &out)), (Some(mime), want));
-    }
-    assert!(aihist::media::resize(b"not an image".to_vec(), "image/png", 48).is_err());
-    assert!(aihist::media::resize(png_bytes.clone(), "image/png", 0).is_err());
+    assert!(aihist::media::resize(b"not an image".to_vec(), 48).is_err() && aihist::media::resize(png_bytes.clone(), 0).is_err());
     let wide = mk_png(160, 1, png::ColorType::Grayscale, &[0u8; 160]);
-    assert_eq!(dims("image/png", &aihist::media::resize(wide, "image/png", 48).unwrap()), (48, 1));
+    assert_eq!(dims("image/png", &aihist::media::resize(wide, 48).unwrap().0), (48, 1));
+
+    // Premultiplied alpha: no dark halo and no hidden RGB/L leak from alpha == 0 pixels.
+    let split = |a: &[u8], b: &[u8]| (0..12).flat_map(|_| (0..16).flat_map(|x| if x < 8 { a } else { b })).copied().collect::<Vec<_>>();
+    let out_rgba = decode_png(&aihist::media::resize(mk_png(16, 12, png::ColorType::Rgba, &split(&[0, 200, 0, 255], &[255, 0, 255, 0])), 48).unwrap().0);
+    assert!(out_rgba.as_chunks::<4>().0.iter().all(|p| if p[3] == 0 { p[..3] == [0, 0, 0] } else { p[0] == 0 && p[1] >= 199 && p[2] == 0 }));
+    let out_la = decode_png(&aihist::media::resize(mk_png(16, 12, png::ColorType::GrayscaleAlpha, &split(&[200, 255], &[255, 0])), 48).unwrap().0);
+    assert!(out_la.as_chunks::<2>().0.iter().all(|p| if p[1] == 0 { p[0] == 0 } else { p[0] >= 199 }));
+
+    // Resized opaque lossy WebP re-encodes as JPEG instead of lossless VP8L.
+    const LOSSY_WEBP: &[u8] = &[
+        82, 73, 70, 70, 54, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 32, 42, 0, 0, 0, 144, 1, 0, 157, 1, 42, 16, 0, 12, 0, 2, 192, 76, 37, 160, 2, 116, 186, 0, 3,
+        152, 0, 254, 228, 1, 127, 240, 65, 113, 79, 181, 28, 240, 255, 224, 55, 95, 22, 203, 224, 0, 0,
+    ];
+    let (lw_out, lw_mime) = aihist::media::resize(LOSSY_WEBP.to_vec(), 48).unwrap();
+    assert_eq!((lw_mime, aihist::media::detect_mime(&lw_out), dims("image/jpeg", &lw_out)), ("image/jpeg", Some("image/jpeg"), (8, 6)));
 }
 
 #[cfg(feature = "full")]
 #[test]
 fn media_data_urls_and_ctext() {
-    use aihist::media::{Context, ctext, load, parse_data_url, part};
+    use aihist::media::{Context, ctext, load, parse_data_url, part, supported};
     assert_eq!(ctext(&json!({"type": "output_text", "text": "ok"})), "ok");
     assert_eq!(ctext(&part("audio/flac", b"fLaC")), "<media input_audio audio/flac>");
     assert_eq!(parse_data_url("data:image/png;charset=utf-8;base64,AA"), Some(("image/png", "AA")));
     assert_eq!((parse_data_url("data:text/plain,hi"), parse_data_url("data:;base64,AA")), (None, None));
     assert_eq!(load("data:;base64,aGk=", &Context { root: None, path: std::path::Path::new(""), fetched: &Default::default() }).unwrap(), b"hi");
+    let img_caps = aihist::Caps { input_modalities: vec!["image".into()], ..Default::default() };
+    assert!(supported("image/png", &img_caps) && !supported("image/gif", &img_caps) && !supported("image/bmp", &img_caps));
 }
 
 #[test]
@@ -291,24 +310,31 @@ fn reply_stream_spacing() {
 
 #[test]
 fn inline_triple_backticks_do_not_swallow_tool_blocks() {
-    let reply = "```foo```\n\n```json {.tool}\n{\"id\":\"t1\",\"name\":\"py\",\"args\":{},\"result\":\"2\"}\n```\n";
+    let reply = "```foo```\n\n<!--think_start-->secret<!--think_end-->\n```json {.tool}\n{\"id\":\"t1\",\"name\":\"py\",\"args\":{},\"result\":\"<!--think_start-->keep<!--think_end-->\"}\n```\n";
     assert!(
-        matches!(&aihist::reply::parse(reply)[..], [aihist::reply::Block::Text(t), aihist::reply::Block::Tool(c)] if t == "```foo```" && c.id == "t1" && c.result == "2")
+        matches!(&aihist::reply::parse(reply)[..], [aihist::reply::Block::Text(t), aihist::reply::Block::Tool(c)] if t == "```foo```" && c.id == "t1" && c.result == "<!--think_start-->keep<!--think_end-->")
     );
+    let blk = "```json {.tool}\n{\"id\":\"t1\",\"name\":\"py\",\"args\":{},\"result\":\"2\"}\n```";
+    assert!(!aihist::fmt_tools(blk).ends_with('\n') && aihist::fmt_tools(&format!("{blk}\n")).ends_with('\n'));
 }
 
 #[cfg(feature = "full")]
 #[test]
 fn prepare_and_append_turn_normalize_ids() {
-    use aihist::{input::{Exchange, Prepared}, media::text, reply};
+    use aihist::{input::{Exchange, Prepared}, media::Part, reply};
     let tid = format!("call_{}", "x".repeat(70));
     let used = &tid[..64];
     let call = |id: &str| format!("```json {{.tool}}\n{{\"id\":\"{id}\",\"name\":\"exec\",\"args\":{{}},\"result\":\"ok\"}}\n```");
     let mut prep = Prepared { system: Some("sys".into()), exchanges: vec![
-        Exchange { parts: vec![text("a")], reply: Some(reply::parse(&call(used))), cache: false }, Exchange { parts: vec![text("b")], ..Default::default() },
+        Exchange {
+            parts: vec![Part::Text("a".into()), Part::Media { mime: "image/png".into(), data: vec![1, 2] }],
+            reply: Some(reply::parse(&call(used))),
+            cache: false,
+        }, Exchange { parts: vec![Part::Text("b".into())], ..Default::default() },
     ] };
-    prep.append_turn(&call(&tid), vec![text("subtask")]);
+    prep.append_turn(&call(&tid), vec![Part::Text("subtask".into())]);
     let items = prep.into_responses();
+    assert_eq!(items[1]["content"][1]["image_url"], "data:image/png;base64,AQI=");
     let want = format!("{}_2", &tid[..62]);
     let ids = |t: &str| items.iter().filter(|i| i["type"] == t).filter_map(|i| i["call_id"].as_str()).collect::<Vec<_>>();
     assert_eq!((ids("function_call"), ids("function_call_output")), (vec![used, want.as_str()], vec![used, want.as_str()]));

@@ -10,7 +10,7 @@ use crate::Caps;
 use nbmini::text_str;
 
 use crate::cells::{CellInput, CellKind, CellRefs, Msg, ai_fmt, content, envelope, is_prompt, msg, refs as cell_refs, shown, stored_atts, truthy};
-use crate::media::{self, escape, text, xml_attr};
+use crate::media::{self, Part, escape, text, xml_attr};
 use crate::{reply, tokens};
 
 /// How many more tokens than `tokens::count` other providers' tokenizers may find
@@ -107,16 +107,14 @@ pub fn warning(undef: &[String], tool_errors: &[String], craft_errors: &[String]
 /// Whether `eval` record `r` failed because its expression names nothing
 pub fn is_nameerr(r: &Value) -> bool { r["status"] != "ok" && r["ename"] == "NameError" }
 
-/// The content of the turn that gives the model `$` values: a `<variables>` element, then any media values. Also
-/// returns the expressions that name nothing. The content is empty when every expression names nothing.
-pub fn vars(records: &Map<String, Value>, caps: &Caps) -> (Vec<Value>, Vec<String>) {
+fn vars_parts(records: &Map<String, Value>, caps: &Caps) -> (Vec<Part>, Vec<String>) {
     let (mut names, mut vs, mut imgs, mut undef) = (vec![], String::new(), vec![], vec![]);
     for (expr, r) in records {
         if is_nameerr(r) { undef.push(expr.clone()); continue; }
         names.push(format!("$`{expr}`"));
         let data = r["data"].as_object();
         if let Some((mime, v)) = data.and_then(|d| d.iter().find(|(m, _)| media::readable(m))) {
-            imgs.extend(media::item("variable", expr, media::decode(&text_str(v)), Some(mime), caps));
+            imgs.extend(media::item_parts("variable", expr, media::decode(&text_str(v)), Some(mime), caps));
             continue;
         }
         let val = if r["status"] == "ok" { data.and_then(|d| tokens::first_mime(d, &tokens::TEXT_MIMES)).map(|(_, v)| text_str(v)).unwrap_or_default() }
@@ -126,28 +124,32 @@ pub fn vars(records: &Map<String, Value>, caps: &Caps) -> (Vec<Value>, Vec<Strin
     }
     let mut parts = vec![];
     if !vs.is_empty() {
-        parts.push(text(format!("<variables>The 'variables' section provides values of: {}{vs}</variables>", names.join(", "))))
+        parts.push(Part::Text(format!("<variables>The 'variables' section provides values of: {}{vs}</variables>", names.join(", "))))
     }
     parts.extend(imgs);
     (parts, undef)
 }
 
+/// The content of the turn that gives the model `$` values: a `<variables>` element, then any media values. Also
+/// returns the expressions that name nothing. The content is empty when every expression names nothing.
+pub fn vars(records: &Map<String, Value>, caps: &Caps) -> (Vec<Value>, Vec<String>) {
+    let (parts, undef) = vars_parts(records, caps);
+    (Part::into_responses(parts), undef)
+}
+
 /// The reply that acknowledges the `$` values
 pub const VARS_REPLY: &str = "Understood, I will use these variable values.";
 
-/// Group cell parts through each supplied reply; a final unanswered turn retains its parts without a reply.
-pub fn group_turns(entries: impl IntoIterator<Item = Turn>) -> Vec<Turn> {
+fn group<P, T>(entries: impl IntoIterator<Item = (Vec<P>, Option<String>, bool)>, mut mk: impl FnMut(Vec<P>, Option<String>, bool) -> T) -> Vec<T> {
     let (mut res, mut user) = (vec![], vec![]);
-    for e in entries {
-        user.extend(e.parts);
-        if e.reply.is_some() { res.push(Turn { parts: std::mem::take(&mut user), reply: e.reply, cache: e.cache }); }
-    }
-    if !user.is_empty() { res.push(Turn { parts: user, ..Default::default() }); }
+    for (parts, reply, cache) in entries { user.extend(parts); if reply.is_some() { res.push(mk(std::mem::take(&mut user), reply, cache)); } }
+    if !user.is_empty() { res.push(mk(user, None, false)); }
     res
 }
 
-fn to_exchanges(entries: Vec<Turn>) -> Vec<Exchange> {
-    entries.into_iter().map(|e| Exchange { parts: e.parts, reply: e.reply.map(|r| reply::parse(&r)), cache: e.cache }).collect()
+/// Group cell parts through each supplied reply; a final unanswered turn retains its parts without a reply.
+pub fn group_turns(entries: impl IntoIterator<Item = Turn>) -> Vec<Turn> {
+    group(entries.into_iter().map(|t| (t.parts, t.reply, t.cache)), |parts, reply, cache| Turn { parts, reply, cache })
 }
 
 /// `base` cut to 64 characters, with a number at the end if that ID is in `used`
@@ -162,7 +164,7 @@ fn normalize_call_ids(blocks: &mut [reply::Block], used: &mut HashSet<String>) {
 
 /// One grouped user turn and its stored reply. An unanswered prompt has no reply.
 #[derive(Debug, Clone, Default)]
-pub struct Exchange { pub parts: Vec<Value>, pub reply: Option<Vec<reply::Block>>, pub cache: bool }
+pub struct Exchange { pub parts: Vec<Part>, pub reply: Option<Vec<reply::Block>>, pub cache: bool }
 
 /// Resolved model input: optional system instructions and grouped exchanges with provider-normalized call IDs.
 #[derive(Debug, Clone, Default)]
@@ -174,7 +176,7 @@ impl Prepared {
         let mut input = vec![];
         if let Some(s) = self.system { input.push(json!({"type": "message", "role": "developer", "content": [text(s)]})); }
         for e in self.exchanges {
-            input.push(json!({"type": "message", "role": "user", "content": e.parts}));
+            input.push(json!({"type": "message", "role": "user", "content": Part::into_responses(e.parts)}));
             let Some(blocks) = e.reply else { continue };
             input.extend(reply::items(&blocks));
             if e.cache { input.last_mut().expect("a reply's items")["content"][0]["cache_control"] = json!({"type": "ephemeral"}); }
@@ -183,7 +185,7 @@ impl Prepared {
     }
 
     /// Finish the final unanswered exchange with stored reply Markdown `reply_md` and append a follow-up user turn (for subagents).
-    pub fn append_turn(&mut self, reply_md: &str, next_parts: Vec<Value>) {
+    pub fn append_turn(&mut self, reply_md: &str, next_parts: Vec<Part>) {
         let mut used = self.exchanges.iter().filter_map(|e| e.reply.as_ref()).flatten().filter_map(|b| match b {
             reply::Block::Tool(t) => Some(t.id.clone()), _ => None
         }).collect();
@@ -195,7 +197,10 @@ impl Prepared {
     }
 }
 
-enum Step<'a> { Ready(Turn), Cell { nb: &'a Value, input: CellInput<'a>, path: Option<&'a Path>, reply: bool, cache: bool } }
+enum Step<'a> {
+    Ready { parts: Vec<Part>, reply: Option<String>, cache: bool },
+    Cell { nb: &'a Value, input: CellInput<'a>, path: Option<&'a Path>, reply: bool, cache: bool },
+}
 
 impl<'a> Step<'a> {
     fn cell(nb: &'a Value, cell: &'a Value, msg: Msg, path: Option<&'a Path>, reply: bool) -> Self {
@@ -206,13 +211,11 @@ impl<'a> Step<'a> {
 struct Prefix<'a> { steps: Vec<Step<'a>>, tokens: u64 }
 
 impl<'a> Prefix<'a> {
-    fn turn(&mut self, parts: Vec<Value>, reply: Option<String>, cache: bool) {
-        self.tokens += parts.iter().map(|v| {
-            if matches!(v["type"].as_str(), Some("input_text" | "output_text")) { str_tok(v["text"].as_str().unwrap_or_default()) } else { tokens::IMG_TOKENS }
-        }).sum::<u64>();
-        self.steps.push(Step::Ready(Turn { parts, reply, cache }));
+    fn turn(&mut self, parts: Vec<Part>, reply: Option<String>, cache: bool) {
+        self.tokens += parts.iter().map(|p| match p { Part::Text(s) => str_tok(s), Part::Media { .. } => tokens::IMG_TOKENS }).sum::<u64>();
+        self.steps.push(Step::Ready { parts, reply, cache });
     }
-    fn text(&mut self, s: String) { self.turn(vec![text(s)], None, false); }
+    fn text(&mut self, s: String) { self.turn(vec![Part::Text(s)], None, false); }
     fn nb(&mut self, nb: &'a Value, path: &'a Path) {
         for cell in nb["cells"].as_array().into_iter().flatten().filter(|c| shown(c)) {
             self.tokens += cell_tok(nb, cell);
@@ -246,30 +249,33 @@ impl<'a> Plan<'a> {
     /// Deduplicated `http(s)://` `#ai` media URLs referenced by retained cells, in source order.
     pub fn remote_urls(&self) -> &[String] { &self.remote_urls }
 
-    /// Group cells through each saved reply. Plain prompts omit the instruction envelope.
-    pub fn turns(self, ctx: &media::Context<'_>, plain: bool) -> Vec<Turn> {
-        group_turns(self.steps.into_iter().map(|step| match step {
-            Step::Ready(turn) => turn,
+    fn raw_turns<T>(self, ctx: &media::Context<'_>, plain: bool, mk: impl FnMut(Vec<Part>, Option<String>, bool) -> T) -> Vec<T> {
+        group(self.steps.into_iter().map(|step| match step {
+            Step::Ready { parts, reply, cache } => (parts, reply, cache),
             Step::Cell { nb, input, path, reply, cache } => {
                 let ctx = path.map_or(*ctx, |path| media::Context { path, ..*ctx });
-                Turn { parts: input.parts(Some(nb), self.caps, &ctx, plain),
-                    reply: (reply && input.msg.typ == CellKind::Prompt).then(|| ai_fmt(&input.msg.out)), cache }
+                (input.raw_parts(Some(nb), self.caps, &ctx, plain), (reply && input.msg.typ == CellKind::Prompt).then(|| ai_fmt(&input.msg.out)), cache)
             }
-        }))
+        }), mk)
+    }
+
+    /// Group cells through each saved reply. Plain prompts omit the instruction envelope.
+    pub fn turns(self, ctx: &media::Context<'_>, plain: bool) -> Vec<Turn> {
+        self.raw_turns(ctx, plain, |parts, reply, cache| Turn { parts: Part::into_responses(parts), reply, cache })
     }
 
     /// Full call IDs and one result per call, without model-only placeholders.
     pub fn chat(self, ctx: &media::Context<'_>, plain: bool) -> Vec<(Vec<Value>, Vec<reply::HistoryMsg>)> {
-        to_exchanges(self.turns(ctx, plain)).into_iter().map(|e| {
-            let messages = e.reply.map(|b| reply::messages(&b, reply::Layout::Alternating)).unwrap_or_default();
-            (e.parts, messages)
+        self.turns(ctx, plain).into_iter().map(|t| {
+            let messages = t.reply.map(|r| reply::messages(&reply::parse(&r), reply::Layout::Alternating)).unwrap_or_default();
+            (t.parts, messages)
         }).collect()
     }
 
     /// Resolve steps into grouped user/reply exchanges with provider-normalized call IDs.
     pub fn prepare(self, ctx: &media::Context<'_>) -> Prepared {
         let system = self.system.filter(|s| !s.is_empty()).map(str::to_owned);
-        let mut exchanges = to_exchanges(self.turns(ctx, false));
+        let mut exchanges = self.raw_turns(ctx, false, |parts, reply, cache| Exchange { parts, reply: reply.map(|r| reply::parse(&r)), cache });
         let mut used = HashSet::new();
         for blocks in exchanges.iter_mut().filter_map(|e| e.reply.as_mut()) { normalize_call_ids(blocks, &mut used); }
         Prepared { system, exchanges }
@@ -318,9 +324,9 @@ pub fn plan<'a>(p: &'a Prompt) -> Result<Plan<'a>, String> {
             pre.nb(&c.nb, Path::new(&c.path));
             pre.text("</craft-block>".into());
         }
-        pre.turn(vec![text(envelope("End of CRAFTs.", "crafts"))], Some("Ok!".into()), true);
+        pre.turn(vec![Part::Text(envelope("End of CRAFTs.", "crafts"))], Some("Ok!".into()), true);
     }
-    let (vparts, undef) = vars(&p.vars, &p.caps);
+    let (vparts, undef) = vars_parts(&p.vars, &p.caps);
     if !vparts.is_empty() { pre.turn(vparts, Some(VARS_REPLY.into()), false); }
     if !p.path.is_empty() { pre.text(format!("<dialog{}/>", xml_attr("path", &p.path))); }
     let warn = warning(&undef, &p.tool_errors, &p.craft_errors);
